@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v14).
+// KommaTest — casca nativa do Komma (v15).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -64,6 +64,11 @@ import CoreHaptics
 //      antiga fica congelada enquanto a página nova carrega invisível
 //      por cima, e um corte suave de 0,18 s entrega a nova. A abertura
 //      com o tudum agora é só da abertura fria.
+//  11. Barrinha maior e alinhada (v15, pedido do Jonas): os botões
+//      Diapasão/Metrônomo ficaram mais gordinhos (fonte 17, respiro
+//      vertical maior) e esticados até a largura dos cartões da
+//      página; a letra virou branca (no claro, tinta escura — branca
+//      sumiria no vidro claro) e só o ícone fica azul Komma.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -437,6 +442,13 @@ struct BarraDeVidro: View {
     let modo: String
     let afinador: () -> Void
     let metronomo: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+
+    // Letra branca no escuro; no claro, tinta escura — branca sumiria
+    // no vidro claro (item 11 do cabeçalho).
+    private var corDoTexto: Color {
+        colorScheme == .dark ? .white : Color(red: 0.11, green: 0.11, blue: 0.12)
+    }
 
     var body: some View {
         GlassEffectContainer(spacing: 10) {
@@ -450,11 +462,15 @@ struct BarraDeVidro: View {
 
     private func botao(titulo: String, simbolo: String, ativo: Bool, acao: @escaping () -> Void) -> some View {
         Button(action: acao) {
-            Label(titulo, systemImage: simbolo)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.primary)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 11)
+            HStack(spacing: 8) {
+                Image(systemName: simbolo)
+                    .foregroundStyle(Color(red: 0.09, green: 0.47, blue: 0.95))
+                Text(titulo)
+                    .foregroundStyle(corDoTexto)
+            }
+            .font(.system(size: 17, weight: .semibold))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 15)
         }
         .glassEffect(ativo
             ? .regular.tint(Color(red: 0.09, green: 0.47, blue: 0.95).opacity(0.55)).interactive()
