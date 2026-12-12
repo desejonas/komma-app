@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v15).
+// KommaTest — casca nativa do Komma (v16).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -69,6 +69,10 @@ import CoreHaptics
 //      vertical maior) e esticados até a largura dos cartões da
 //      página; a letra virou branca (no claro, tinta escura — branca
 //      sumiria no vidro claro) e só o ícone fica azul Komma.
+//  12. Reparo (v16): a edição da v14 apagou sem querer a função do
+//      tudum da abertura (comecarTudumDaAbertura) e o build quebrava
+//      com "cannot find in scope" — função restaurada, sem nenhuma
+//      outra mudança.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -396,6 +400,23 @@ struct ContentView: View {
     // pronta (ver KommaWebView.Coordinator.iniciarTroca).
     private func recarregarPaginaDoZero() {
         bridge.geracaoWebView += 1
+    }
+
+    // O "tudum" da abertura (item 9): duas batidas — a primeira
+    // rápida e curta, a última mais lenta e cheia — e a logo bate
+    // junto nos mesmos tempos.
+    private func comecarTudumDaAbertura() {
+        // A primeira batida dispara junto com o motor háptico.
+        bridge.hatica.tudum()
+        // A logo acompanha: impulso rápido na primeira batida…
+        withAnimation(.easeOut(duration: 0.12)) { splashEscala = 1.07 }
+        // …e o inchaço maior e mais lento da última, que assenta devagar.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+            withAnimation(.easeInOut(duration: 0.22)) { splashEscala = 1.14 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+                withAnimation(.easeOut(duration: 0.40)) { splashEscala = 1.0 }
+            }
+        }
     }
 
     private func fecharSplash() {
