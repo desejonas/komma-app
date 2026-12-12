@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v17).
+// KommaTest — casca nativa do Komma (v18).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -79,6 +79,12 @@ import CoreHaptics
 //      margem inferior que a página já tem, e o vão dobrava; o
 //      respiro de cima saiu. (b) O botão do modo ativo NÃO fica mais
 //      todo azul: o vidro é idêntico nos dois estados.
+//  14. Dock estilo Apple Music (v18, pedido do Jonas): UMA barra só
+//      de vidro com as duas opções dentro, e a LENTE de seleção —
+//      uma cápsula de vidro atrás da opção ativa — CAMINHA de um
+//      lado pro outro com a distorção do Liquid Glass ao trocar de
+//      modo (glassEffectID dentro do GlassEffectContainer + mola).
+//      A lente é vidro neutro, sem tinta azul (o item 13 segue).
 
 private enum KommaJS {
     static let detectarModo = """
@@ -463,12 +469,15 @@ struct TelaDeAbertura: View {
     }
 }
 
-// A barrinha de Liquid Glass: dois botões de vidro que trocam o modo.
+// A barrinha de Liquid Glass: UMA barra só, estilo Apple Music —
+// a lente de vidro caminha de uma opção pra outra com a distorção
+// do material (item 14 do cabeçalho).
 struct BarraDeVidro: View {
     let modo: String
     let afinador: () -> Void
     let metronomo: () -> Void
     @Environment(\.colorScheme) private var colorScheme
+    @Namespace private var lente
 
     // Letra branca no escuro; no claro, tinta escura — branca sumiria
     // no vidro claro (item 11 do cabeçalho).
@@ -477,13 +486,16 @@ struct BarraDeVidro: View {
     }
 
     var body: some View {
-        GlassEffectContainer(spacing: 10) {
-            HStack(spacing: 10) {
+        GlassEffectContainer(spacing: 0) {
+            HStack(spacing: 0) {
                 botao(titulo: "Diapasão", simbolo: "tuningfork", ativo: modo == "tuner", acao: afinador)
                 botao(titulo: "Metrônomo", simbolo: "metronome", ativo: modo == "metro", acao: metronomo)
             }
+            .padding(4)
+            .glassEffect(.regular, in: .capsule)
         }
         .padding(.horizontal, 16)
+        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: modo)
     }
 
     private func botao(titulo: String, simbolo: String, ativo: Bool, acao: @escaping () -> Void) -> some View {
@@ -496,11 +508,17 @@ struct BarraDeVidro: View {
             }
             .font(.system(size: 17, weight: .semibold))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
+            .padding(.vertical, 11)
+            .background {
+                if ativo {
+                    Capsule()
+                        .fill(.clear)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .glassEffectID("lente", in: lente)
+                }
+            }
         }
-        // Sem marcação azul no botão ativo (item 13): o vidro é o
-        // mesmo nos dois estados — quem mostra o modo é a própria tela.
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .buttonStyle(.plain)
     }
 }
 
