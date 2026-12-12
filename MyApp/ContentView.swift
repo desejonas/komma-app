@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v12).
+// KommaTest — casca nativa do Komma (v13).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -54,6 +54,11 @@ import CoreHaptics
 //     batidas. A ponte tátil virou motor CoreHaptics aquecido desde a
 //     abertura e reaquecido a cada volta ao primeiro plano, com golpes
 //     de intensidade e nitidez máximas e eco nos pedidos longos.
+//  9. "Tudum" da abertura (v13, pedido do Jonas — quase tipo Netflix):
+//     as três batidas de coração da v12 viraram DUAS — a primeira
+//     rápida e curta, a última mais lenta e cheia, com corpo contínuo
+//     ressoando — e a logo bate junto nos mesmos tempos. A abertura
+//     voltou a ficar ~1,6 s.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -207,39 +212,45 @@ final class PonteTatil: NSObject, WKScriptMessageHandler {
         }
     }
 
-    // O coração da abertura: três batidas, cada uma no ritmo "tum-tum"
-    // do coração (golpe cheio + eco mais fraco 180 ms depois), a cada
-    // ~0,85 s. Um padrão só, com os tempos dentro dele — nada de cadeia
-    // de timers pra dessincronizar da logo, que bate nos mesmos tempos.
-    func coracao() {
+    // O "tudum" da abertura (v13, pedido do Jonas — quase tipo
+    // Netflix): só DUAS batidas. A primeira é rápida e curta; a última
+    // é mais lenta e cheia — um golpe forte com um corpo contínuo curto
+    // atrás, que é o que dá a sensação de "dum" ressoando. Um padrão
+    // só, com os tempos dentro dele, pra logo bater junto.
+    func tudum() {
         if motorPronto, let motor {
-            var eventos: [CHHapticEvent] = []
-            for i in 0..<3 {
-                let t = Double(i) * 0.85
-                eventos.append(CHHapticEvent(eventType: .hapticTransient,
-                                             parameters: [
-                                                CHHapticEventParameter(parameterID: .hapticIntensity, value: 1.0),
-                                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 1.0)
-                                             ],
-                                             relativeTime: t))
-                eventos.append(CHHapticEvent(eventType: .hapticTransient,
-                                             parameters: [
-                                                CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.7),
-                                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.9)
-                                             ],
-                                             relativeTime: t + 0.18))
-            }
+            let eventos: [CHHapticEvent] = [
+                CHHapticEvent(eventType: .hapticTransient,
+                              parameters: [
+                                CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.9),
+                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 1.0)
+                              ],
+                              relativeTime: 0),
+                CHHapticEvent(eventType: .hapticTransient,
+                              parameters: [
+                                CHHapticEventParameter(parameterID: .hapticIntensity, value: 1.0),
+                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.9)
+                              ],
+                              relativeTime: 0.30),
+                CHHapticEvent(eventType: .hapticContinuous,
+                              parameters: [
+                                CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.7),
+                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.55)
+                              ],
+                              relativeTime: 0.30,
+                              duration: 0.32)
+            ]
             if let padrao = try? CHHapticPattern(events: eventos, parameters: []),
                let jogador = try? motor.makePlayer(with: padrao) {
                 try? jogador.start(atTime: CHHapticTimeImmediate)
                 return
             }
         }
-        for i in 0..<3 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.85) { [weak self] in
-                self?.pesado.impactOccurred(intensity: 1.0)
-                self?.pesado.prepare()
-            }
+        pesado.impactOccurred(intensity: 0.9)
+        pesado.prepare()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+            self?.pesado.impactOccurred(intensity: 1.0)
+            self?.pesado.prepare()
         }
     }
 
@@ -324,16 +335,16 @@ struct ContentView: View {
             bridge.comecarAObservar()
             withAnimation(.easeOut(duration: 0.45)) { splashEntrada = true; splashEscala = 1.0 }
             bridge.hatica.aquecer()
-            comecarCoracaoDaAbertura()
+            comecarTudumDaAbertura()
             // Teto de segurança: a abertura nunca prende o app.
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { fecharSplash() }
         }
         .onChange(of: bridge.paginaCarregada) { _, carregada in
             if carregada {
-                // A logo fica ~2,9 s em cena: a entrada e as três
-                // batidas do coração da abertura cabem inteiras.
+                // A logo fica ~1,6 s em cena: a entrada e o tudum
+                // da abertura (duas batidas) cabem inteiros.
                 let decorrido = Date().timeIntervalSince(splashInicio)
-                let espera = max(0.35, 2.9 - decorrido)
+                let espera = max(0.35, 1.6 - decorrido)
                 DispatchQueue.main.asyncAfter(deadline: .now() + espera) { fecharSplash() }
             }
         }
@@ -375,7 +386,7 @@ struct ContentView: View {
     // página nova carrega.
     private func recarregarPaginaDoZero() {
         bridge.paginaCarregada = false
-        splashInicio = Date().addingTimeInterval(-2.3)
+        splashInicio = Date().addingTimeInterval(-1.0)
         splashEntrada = false
         splashEscala = 1.0
         splashVisivel = true
@@ -384,22 +395,20 @@ struct ContentView: View {
         bridge.geracaoWebView += 1
     }
 
-    // As três batidas do coração da abertura (só na abertura fria): a
-    // logo incha no ritmo "tum-tum" — pico, meio-pico, repouso — nos
-    // mesmos instantes em que o motor háptico bate (ver PonteTatil).
-    private func comecarCoracaoDaAbertura() {
+    // O "tudum" da abertura (só na abertura fria): a logo bate duas
+    // vezes junto com a háptica — um solavanco rápido e curto, depois
+    // um inchaço maior e mais lento que assenta (ver PonteTatil.tudum).
+    private func comecarTudumDaAbertura() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-            bridge.hatica.coracao()
-            for i in 0..<3 {
-                let base = Double(i) * 0.85
-                DispatchQueue.main.asyncAfter(deadline: .now() + base) {
-                    withAnimation(.easeOut(duration: 0.13)) { splashEscala = 1.13 }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        withAnimation(.easeInOut(duration: 0.14)) { splashEscala = 1.04 }
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            withAnimation(.easeInOut(duration: 0.26)) { splashEscala = 1.0 }
-                        }
-                    }
+            bridge.hatica.tudum()
+            withAnimation(.easeOut(duration: 0.09)) { splashEscala = 1.07 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
+                withAnimation(.easeInOut(duration: 0.13)) { splashEscala = 1.0 }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
+                withAnimation(.easeOut(duration: 0.16)) { splashEscala = 1.14 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
+                    withAnimation(.easeInOut(duration: 0.40)) { splashEscala = 1.0 }
                 }
             }
         }
