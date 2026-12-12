@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v18).
+// KommaTest — casca nativa do Komma (v19).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -85,6 +85,16 @@ import CoreHaptics
 //      lado pro outro com a distorção do Liquid Glass ao trocar de
 //      modo (glassEffectID dentro do GlassEffectContainer + mola).
 //      A lente é vidro neutro, sem tinta azul (o item 13 segue).
+//  15. Lógica da lente refeita (v19, pedido do Jonas — "ainda não
+//      tá padrão Apple"): no Apple Music a lente SEGUE O DEDO — dá
+//      pra arrastar por cima da barra e ela acompanha com a
+//      distorção, ESTICA no meio do caminho (mais larga entre as
+//      duas opções) e encaixa na opção mais perto ao soltar, com
+//      mola. A v18 só deslizava no toque, por glassEffectID. Agora
+//      a posição é um progresso contínuo (0 = Diapasão, 1 =
+//      Metrônomo) dirigido por toque, arrasto ou pela página, com
+//      a largura da lente pulsando pelo seno do progresso e o
+//      conteúdo da opção sob a lente levemente ampliado.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -470,14 +480,19 @@ struct TelaDeAbertura: View {
 }
 
 // A barrinha de Liquid Glass: UMA barra só, estilo Apple Music —
-// a lente de vidro caminha de uma opção pra outra com a distorção
-// do material (item 14 do cabeçalho).
+// a lente de vidro SEGUE O DEDO, estica no meio do caminho e
+// encaixa com mola na opção escolhida (itens 14 e 15 do cabeçalho).
 struct BarraDeVidro: View {
     let modo: String
     let afinador: () -> Void
     let metronomo: () -> Void
     @Environment(\.colorScheme) private var colorScheme
-    @Namespace private var lente
+
+    // Posição contínua da lente: 0 = Diapasão, 1 = Metrônomo.
+    @State private var progresso: CGFloat = 0
+    @State private var arrastando = false
+    @State private var progressoInicial: CGFloat = 0
+    @State private var larguraOpcao: CGFloat = 1
 
     // Letra branca no escuro; no claro, tinta escura — branca sumiria
     // no vidro claro (item 11 do cabeçalho).
@@ -485,21 +500,73 @@ struct BarraDeVidro: View {
         colorScheme == .dark ? .white : Color(red: 0.11, green: 0.11, blue: 0.12)
     }
 
+    private var alvo: CGFloat { modo == "metro" ? 1 : 0 }
+
+    // A lente estica no meio do caminho: 0 nas pontas, 1 no centro.
+    private var estica: CGFloat { sin(.pi * min(1, max(0, progresso))) }
+
     var body: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 0) {
-                botao(titulo: "Diapasão", simbolo: "tuningfork", ativo: modo == "tuner", acao: afinador)
-                botao(titulo: "Metrônomo", simbolo: "metronome", ativo: modo == "metro", acao: metronomo)
+                botao(titulo: "Diapasão", simbolo: "tuningfork", indice: 0, acao: afinador)
+                botao(titulo: "Metrônomo", simbolo: "metronome", indice: 1, acao: metronomo)
             }
             .padding(4)
+            .background {
+                GeometryReader { geo in
+                    let larg = (geo.size.width - 8) / 2
+                    let largLente = larg * (1 + 0.22 * estica)
+                    Capsule()
+                        .fill(.clear)
+                        .frame(width: largLente, height: geo.size.height - 8)
+                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .offset(x: 4 + progresso * larg - (largLente - larg) / 2, y: 4)
+                        .onAppear { larguraOpcao = larg }
+                        .onChange(of: geo.size.width) { _, _ in larguraOpcao = larg }
+                }
+            }
             .glassEffect(.regular, in: .capsule)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 8)
+                    .onChanged { valor in
+                        if !arrastando {
+                            arrastando = true
+                            progressoInicial = progresso
+                        }
+                        progresso = min(1, max(0, progressoInicial + valor.translation.width / larguraOpcao))
+                    }
+                    .onEnded { _ in
+                        arrastando = false
+                        let destino: CGFloat = progresso >= 0.5 ? 1 : 0
+                        withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
+                            progresso = destino
+                        }
+                        if destino == 1 { metronomo() } else { afinador() }
+                    }
+            )
         }
         .padding(.horizontal, 16)
-        .animation(.spring(response: 0.42, dampingFraction: 0.82), value: modo)
+        .onAppear { progresso = alvo }
+        .onChange(of: modo) { _, _ in
+            if !arrastando {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                    progresso = alvo
+                }
+            }
+        }
     }
 
-    private func botao(titulo: String, simbolo: String, ativo: Bool, acao: @escaping () -> Void) -> some View {
-        Button(action: acao) {
+    private func botao(titulo: String, simbolo: String, indice: CGFloat, acao: @escaping () -> Void) -> some View {
+        // O conteúdo da opção sob a lente amplia um tiquinho (a
+        // "lupa" do Apple Music).
+        let proximidade = 1 - min(1, abs(progresso - indice))
+        return Button(action: {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+                progresso = indice
+            }
+            acao()
+        }) {
             HStack(spacing: 8) {
                 Image(systemName: simbolo)
                     .foregroundStyle(Color(red: 0.09, green: 0.47, blue: 0.95))
@@ -509,14 +576,7 @@ struct BarraDeVidro: View {
             .font(.system(size: 17, weight: .semibold))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 11)
-            .background {
-                if ativo {
-                    Capsule()
-                        .fill(.clear)
-                        .glassEffect(.regular.interactive(), in: .capsule)
-                        .glassEffectID("lente", in: lente)
-                }
-            }
+            .scaleEffect(1 + 0.07 * proximidade)
         }
         .buttonStyle(.plain)
     }
