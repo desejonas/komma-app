@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v13).
+// KommaTest — casca nativa do Komma (v14).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -59,6 +59,11 @@ import CoreHaptics
 //     rápida e curta, a última mais lenta e cheia, com corpo contínuo
 //     ressoando — e a logo bate junto nos mesmos tempos. A abertura
 //     voltou a ficar ~1,6 s.
+//  10. Volta fluida (v14, pedido do Jonas): a reconstrução da página
+//      na volta de outro app NÃO mostra mais a logo/abertura — a tela
+//      antiga fica congelada enquanto a página nova carrega invisível
+//      por cima, e um corte suave de 0,18 s entrega a nova. A abertura
+//      com o tudum agora é só da abertura fria.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -315,9 +320,8 @@ struct ContentView: View {
             (colorScheme == .dark ? Color.black : Color(red: 0.933, green: 0.945, blue: 0.965))
                 .ignoresSafeArea()
             VStack(spacing: 0) {
-                KommaWebView(bridge: bridge)
+                KommaWebView(bridge: bridge, geracao: bridge.geracaoWebView)
                     .ignoresSafeArea(edges: .top)
-                    .id(bridge.geracaoWebView)
                 BarraDeVidro(modo: bridge.modoAtual,
                              afinador: { bridge.hatica.toqueForte(); bridge.irParaAfinador() },
                              metronomo: { bridge.hatica.toqueForte(); bridge.irParaMetronomo() })
@@ -381,37 +385,12 @@ struct ContentView: View {
         }
     }
 
-    // Reconstrói a página com processo novo (item 7 do cabeçalho): a
-    // abertura reaparece por um respiro curto (~0,6 s) enquanto a
-    // página nova carrega.
+    // Reconstrói a página com processo novo (item 7 do cabeçalho):
+    // a troca é fluida (item 10) — nada de tela de abertura nas
+    // voltas; a web view nova entra por cima da antiga quando está
+    // pronta (ver KommaWebView.Coordinator.iniciarTroca).
     private func recarregarPaginaDoZero() {
-        bridge.paginaCarregada = false
-        splashInicio = Date().addingTimeInterval(-1.0)
-        splashEntrada = false
-        splashEscala = 1.0
-        splashVisivel = true
-        withAnimation(.easeOut(duration: 0.45)) { splashEntrada = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { fecharSplash() }
         bridge.geracaoWebView += 1
-    }
-
-    // O "tudum" da abertura (só na abertura fria): a logo bate duas
-    // vezes junto com a háptica — um solavanco rápido e curto, depois
-    // um inchaço maior e mais lento que assenta (ver PonteTatil.tudum).
-    private func comecarTudumDaAbertura() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
-            bridge.hatica.tudum()
-            withAnimation(.easeOut(duration: 0.09)) { splashEscala = 1.07 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
-                withAnimation(.easeInOut(duration: 0.13)) { splashEscala = 1.0 }
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) {
-                withAnimation(.easeOut(duration: 0.16)) { splashEscala = 1.14 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) {
-                    withAnimation(.easeInOut(duration: 0.40)) { splashEscala = 1.0 }
-                }
-            }
-        }
     }
 
     private func fecharSplash() {
@@ -488,43 +467,38 @@ struct BarraDeVidro: View {
 
 struct KommaWebView: UIViewRepresentable {
     let bridge: KommaBridge
+    let geracao: Int
 
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        // Pool novo a cada geração: reconstruir a web view é também
-        // trocar o processo da página (item 7 do cabeçalho).
-        config.processPool = WKProcessPool()
-        config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
-
-        // Injeta a ponte do tátil antes de a página carregar.
-        let script = WKUserScript(source: KommaJS.ponteTatil,
-                                  injectionTime: .atDocumentStart,
-                                  forMainFrameOnly: false)
-        config.userContentController.addUserScript(script)
-        config.userContentController.add(bridge.hatica, name: "kommaHaptics")
-
-        let webView = WKWebView(frame: .zero, configuration: config)
-        webView.uiDelegate = context.coordinator
-        webView.navigationDelegate = context.coordinator
-        webView.scrollView.bounces = false
-        webView.isOpaque = false
-        webView.backgroundColor = .black
+    func makeUIView(context: Context) -> UIView {
+        let conteiner = UIView()
+        conteiner.backgroundColor = .black
+        context.coordinator.conteiner = conteiner
+        let webView = context.coordinator.novaWebView()
+        webView.frame = conteiner.bounds
+        conteiner.addSubview(webView)
+        context.coordinator.webViewAtual = webView
+        context.coordinator.geracaoAplicada = geracao
         bridge.webView = webView
-
         if let url = URL(string: "https://desejonas.github.io/komma/") {
             webView.load(URLRequest(url: url))
         }
-        return webView
+        return conteiner
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {
-        bridge.webView = uiView
+    func updateUIView(_ uiView: UIView, context: Context) {
+        // Nova geração = reconstruir a página (item 7), mas sem tela
+        // de abertura: é a troca fluida do item 10.
+        if context.coordinator.geracaoAplicada != geracao {
+            context.coordinator.geracaoAplicada = geracao
+            context.coordinator.iniciarTroca()
+        }
     }
 
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
-        uiView.stopLoading()
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.webViewAtual?.stopLoading()
+        coordinator.webViewNova?.stopLoading()
+        coordinator.webViewAtual?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+        coordinator.webViewNova?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
     }
 
     func makeCoordinator() -> Coordinator {
@@ -533,13 +507,95 @@ struct KommaWebView: UIViewRepresentable {
 
     class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate {
         let bridge: KommaBridge
+        weak var conteiner: UIView?
+        var webViewAtual: WKWebView?
+        var webViewNova: WKWebView?
+        var geracaoAplicada = 0
+        private var trocaTimer: Timer?
 
         init(bridge: KommaBridge) {
             self.bridge = bridge
         }
 
+        // Toda web view nasce assim: processo novo, ponte do tátil
+        // injetada, delegados no coordenador.
+        func novaWebView() -> WKWebView {
+            let config = WKWebViewConfiguration()
+            config.processPool = WKProcessPool()
+            config.allowsInlineMediaPlayback = true
+            config.mediaTypesRequiringUserActionForPlayback = []
+
+            let script = WKUserScript(source: KommaJS.ponteTatil,
+                                      injectionTime: .atDocumentStart,
+                                      forMainFrameOnly: false)
+            config.userContentController.addUserScript(script)
+            config.userContentController.add(bridge.hatica, name: "kommaHaptics")
+
+            let webView = WKWebView(frame: .zero, configuration: config)
+            webView.uiDelegate = self
+            webView.navigationDelegate = self
+            webView.scrollView.bounces = false
+            webView.isOpaque = false
+            webView.backgroundColor = .black
+            webView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            return webView
+        }
+
+        // Troca fluida (item 10): a página nova carrega invisível por
+        // cima da antiga — que fica congelada na tela, como se nada
+        // tivesse acontecido — e, quando está pronta, entra num corte
+        // suave de 0,18 s. Sem logo, sem tela de abertura.
+        func iniciarTroca() {
+            guard let conteiner, webViewNova == nil else { return }
+            let nova = novaWebView()
+            nova.frame = conteiner.bounds
+            nova.alpha = 0
+            conteiner.addSubview(nova)
+            webViewNova = nova
+            if let url = URL(string: "https://desejonas.github.io/komma/") {
+                nova.load(URLRequest(url: url))
+            }
+            // Rede de segurança: se o carregamento emperrar, a troca
+            // acontece mesmo assim em 6 s.
+            trocaTimer?.invalidate()
+            trocaTimer = Timer.scheduledTimer(withTimeInterval: 6, repeats: false) { [weak self] _ in
+                self?.concluirTroca()
+            }
+        }
+
+        private func concluirTroca() {
+            guard let nova = webViewNova else { return }
+            trocaTimer?.invalidate()
+            trocaTimer = nil
+            let antiga = webViewAtual
+            webViewAtual = nova
+            webViewNova = nil
+            bridge.webView = nova
+            if !bridge.paginaCarregada { bridge.paginaCarregada = true }
+            UIView.animate(withDuration: 0.18, animations: {
+                nova.alpha = 1
+            }, completion: { _ in
+                antiga?.stopLoading()
+                antiga?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+                antiga?.removeFromSuperview()
+            })
+        }
+
+        private func descartarNova() {
+            trocaTimer?.invalidate()
+            trocaTimer = nil
+            webViewNova?.stopLoading()
+            webViewNova?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+            webViewNova?.removeFromSuperview()
+            webViewNova = nil
+        }
+
         // Página pronta (ou falhou): a tela de abertura pode sair.
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            if webView === webViewNova {
+                concluirTroca()
+                return
+            }
             let bridge = self.bridge
             DispatchQueue.main.async {
                 if !bridge.paginaCarregada { bridge.paginaCarregada = true }
@@ -547,11 +603,29 @@ struct KommaWebView: UIViewRepresentable {
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            if webView === webViewNova {
+                // A nova não carregou: fica com a antiga, que ao menos
+                // mostra a última tela.
+                descartarNova()
+                return
+            }
             let bridge = self.bridge
             DispatchQueue.main.async {
                 if !bridge.paginaCarregada { bridge.paginaCarregada = true }
             }
         }
+
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+            if webView === webViewNova {
+                descartarNova()
+                return
+            }
+            let bridge = self.bridge
+            DispatchQueue.main.async {
+                if !bridge.paginaCarregada { bridge.paginaCarregada = true }
+            }
+        }
+
         // Quando a página pede microfone/câmera, o app concede —
         // o iOS mostra o pedido de permissão do app na primeira vez.
         func webView(_ webView: WKWebView,
