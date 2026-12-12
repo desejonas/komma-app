@@ -3,8 +3,9 @@ import WebKit
 import UIKit
 import Combine
 import AVFoundation
+import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v11).
+// KommaTest — casca nativa do Komma (v12).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -47,6 +48,12 @@ import AVFoundation
 //     novo — um processo de página novo, a mesma condição do fechar
 //     e abrir que sempre funcionou. Sem captura viva (ex.: só o
 //     metrônomo aberto), nada é reconstruído e a volta é instantânea.
+//  8. Coração da abertura e háptica refeita (v12): a logo pulsa três
+//     vezes como um coração (tum-tum a cada ~0,85 s) com a batida
+//     háptica forte junto, e a abertura fica ~2,9 s pra caber as três
+//     batidas. A ponte tátil virou motor CoreHaptics aquecido desde a
+//     abertura e reaquecido a cada volta ao primeiro plano, com golpes
+//     de intensidade e nitidez máximas e eco nos pedidos longos.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -115,25 +122,130 @@ final class KommaBridge: ObservableObject {
     }
 }
 
-// Recebe os pedidos de vibração da página e dispara a háptica de verdade,
-// sempre em intensidade cheia (pedido do Jonas: feedback tátil mais forte).
-// A página pede em milissegundos: o tique do dial (7 ms) vira um toque
-// leve; os botões (10–12 ms), um toque médio firme; tap tempo e o pulso
-// da zona de afinado (15–25 ms), um toque pesado; o padrão duplo de
-// "cravou no centro" ([18, 45, 18]) vira dois toques pesados no ritmo.
+// Recebe os pedidos de vibração da página e dispara a háptica de verdade.
+// (v12) Motor CoreHaptics ligado e AQUECIDO desde a abertura do app e
+// reaquecido a cada volta ao primeiro plano — é o que mata o atraso e as
+// falhas do primeiro toque (antes os geradores só acordavam no primeiro
+// pedido, e às vezes nem isso). E tudo BEM mais forte (pedido do Jonas:
+// "bem forte, bem forte mesmo"): cada pedido vira um transiente de
+// intensidade e nitidez máximas, e os pedidos longos ganham um segundo
+// golpe logo atrás — a soma dos dois é o que o corpo lê como "mais
+// forte". Se o CoreHaptics faltar, cai pros geradores de impacto (o
+// pesado, sempre preparado). A página pede em milissegundos: o tique do
+// dial (7 ms), os botões (10–12 ms), o tap tempo e a zona de afinado
+// (15–25 ms) e o padrão duplo de "cravou no centro" ([18, 45, 18]).
 final class PonteTatil: NSObject, WKScriptMessageHandler {
-    private let leve = UIImpactFeedbackGenerator(style: .light)
-    private let medio = UIImpactFeedbackGenerator(style: .medium)
+    private var motor: CHHapticEngine?
+    private var motorPronto = false
     private let pesado = UIImpactFeedbackGenerator(style: .heavy)
+    private let medio = UIImpactFeedbackGenerator(style: .medium)
+
+    override init() {
+        super.init()
+        aquecer()
+    }
+
+    // Liga (ou religa) o motor e prepara os geradores de reserva.
+    func aquecer() {
+        pesado.prepare()
+        medio.prepare()
+        if motor == nil {
+            do {
+                motor = try CHHapticEngine()
+                motor?.resetHandler = { [weak self] in
+                    try? self?.motor?.start()
+                    self?.motorPronto = true
+                }
+                motor?.stoppedHandler = { [weak self] _ in
+                    self?.motorPronto = false
+                }
+            } catch {
+                motor = nil
+            }
+        }
+        if let motor {
+            do {
+                try motor.start()
+                motorPronto = true
+            } catch {
+                motorPronto = false
+            }
+        }
+    }
+
+    // Um golpe háptico. Com eco, um segundo golpe um pouco mais fraco
+    // vem 60 ms depois.
+    private func golpe(intensidade: Float, eco: Bool) {
+        if motorPronto, let motor {
+            var eventos = [CHHapticEvent(eventType: .hapticTransient,
+                                         parameters: [
+                                            CHHapticEventParameter(parameterID: .hapticIntensity, value: intensidade),
+                                            CHHapticEventParameter(parameterID: .hapticSharpness, value: 1.0)
+                                         ],
+                                         relativeTime: 0)]
+            if eco {
+                eventos.append(CHHapticEvent(eventType: .hapticTransient,
+                                             parameters: [
+                                                CHHapticEventParameter(parameterID: .hapticIntensity, value: intensidade * 0.85),
+                                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 1.0)
+                                             ],
+                                             relativeTime: 0.06))
+            }
+            if let padrao = try? CHHapticPattern(events: eventos, parameters: []),
+               let jogador = try? motor.makePlayer(with: padrao) {
+                try? jogador.start(atTime: CHHapticTimeImmediate)
+                return
+            }
+        }
+        pesado.impactOccurred(intensity: CGFloat(intensidade))
+        pesado.prepare()
+        if eco {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.pesado.impactOccurred(intensity: CGFloat(intensidade) * 0.85)
+                self?.pesado.prepare()
+            }
+        }
+    }
+
+    // O coração da abertura: três batidas, cada uma no ritmo "tum-tum"
+    // do coração (golpe cheio + eco mais fraco 180 ms depois), a cada
+    // ~0,85 s. Um padrão só, com os tempos dentro dele — nada de cadeia
+    // de timers pra dessincronizar da logo, que bate nos mesmos tempos.
+    func coracao() {
+        if motorPronto, let motor {
+            var eventos: [CHHapticEvent] = []
+            for i in 0..<3 {
+                let t = Double(i) * 0.85
+                eventos.append(CHHapticEvent(eventType: .hapticTransient,
+                                             parameters: [
+                                                CHHapticEventParameter(parameterID: .hapticIntensity, value: 1.0),
+                                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 1.0)
+                                             ],
+                                             relativeTime: t))
+                eventos.append(CHHapticEvent(eventType: .hapticTransient,
+                                             parameters: [
+                                                CHHapticEventParameter(parameterID: .hapticIntensity, value: 0.7),
+                                                CHHapticEventParameter(parameterID: .hapticSharpness, value: 0.9)
+                                             ],
+                                             relativeTime: t + 0.18))
+            }
+            if let padrao = try? CHHapticPattern(events: eventos, parameters: []),
+               let jogador = try? motor.makePlayer(with: padrao) {
+                try? jogador.start(atTime: CHHapticTimeImmediate)
+                return
+            }
+        }
+        for i in 0..<3 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(i) * 0.85) { [weak self] in
+                self?.pesado.impactOccurred(intensity: 1.0)
+                self?.pesado.prepare()
+            }
+        }
+    }
 
     // Toque forte pros botões nativos da barrinha de vidro.
     func toqueForte() {
-        DispatchQueue.main.async { [weak self] in self?.dispararPesado() }
-    }
-
-    private func dispararPesado() {
-        pesado.impactOccurred(intensity: 1.0)
-        pesado.prepare()
+        DispatchQueue.main.async { [weak self] in self?.golpe(intensidade: 1.0, eco: true) }
     }
 
     func userContentController(_ userContentController: WKUserContentController,
@@ -144,10 +256,10 @@ final class PonteTatil: NSObject, WKScriptMessageHandler {
         if let lista = message.body as? [NSNumber], lista.count >= 3 {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.dispararPesado()
+                self.golpe(intensidade: 1.0, eco: false)
                 let espera = Double(lista[0].intValue + lista[1].intValue) / 1000.0
                 DispatchQueue.main.asyncAfter(deadline: .now() + espera) { [weak self] in
-                    self?.dispararPesado()
+                    self?.golpe(intensidade: 1.0, eco: false)
                 }
             }
             return
@@ -165,13 +277,12 @@ final class PonteTatil: NSObject, WKScriptMessageHandler {
             case 0:
                 break
             case 1...8:
-                self.leve.impactOccurred(intensity: 1.0)
-                self.leve.prepare()
+                // O tique do dial: firme, mas ainda um tique.
+                self.golpe(intensidade: 0.85, eco: false)
             case 9...13:
-                self.medio.impactOccurred(intensity: 1.0)
-                self.medio.prepare()
+                self.golpe(intensidade: 1.0, eco: false)
             default:
-                self.dispararPesado()
+                self.golpe(intensidade: 1.0, eco: true)
             }
         }
     }
@@ -183,7 +294,7 @@ struct ContentView: View {
     @StateObject private var bridge = KommaBridge()
     @State private var splashVisivel = true
     @State private var splashEntrada = false
-    @State private var splashPulsando = false
+    @State private var splashEscala: CGFloat = 0.82
     @State private var splashInicio = Date()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
@@ -203,7 +314,7 @@ struct ContentView: View {
                     .padding(.bottom, 6)
             }
             if splashVisivel {
-                TelaDeAbertura(entrada: splashEntrada, pulsando: splashPulsando)
+                TelaDeAbertura(entrada: splashEntrada, escala: splashEscala)
                     .transition(.opacity)
                     .zIndex(1)
             }
@@ -211,17 +322,18 @@ struct ContentView: View {
         .onAppear {
             configurarSessaoDeAudio()
             bridge.comecarAObservar()
-            withAnimation(.easeOut(duration: 0.45)) { splashEntrada = true }
-            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) { splashPulsando = true }
+            withAnimation(.easeOut(duration: 0.45)) { splashEntrada = true; splashEscala = 1.0 }
+            bridge.hatica.aquecer()
+            comecarCoracaoDaAbertura()
             // Teto de segurança: a abertura nunca prende o app.
             DispatchQueue.main.asyncAfter(deadline: .now() + 4) { fecharSplash() }
         }
         .onChange(of: bridge.paginaCarregada) { _, carregada in
             if carregada {
-                // A logo fica pelo menos ~1,6 s em cena (pedido do
-                // Jonas: com 0,55 s mal dava pra ver a entrada).
+                // A logo fica ~2,9 s em cena: a entrada e as três
+                // batidas do coração da abertura cabem inteiras.
                 let decorrido = Date().timeIntervalSince(splashInicio)
-                let espera = max(0.35, 1.6 - decorrido)
+                let espera = max(0.35, 2.9 - decorrido)
                 DispatchQueue.main.asyncAfter(deadline: .now() + espera) { fecharSplash() }
             }
         }
@@ -233,6 +345,7 @@ struct ContentView: View {
                 bridge.soltarMicrofonePraSaida()
                 desativarSessaoDeAudio()
             case .active:
+                bridge.hatica.aquecer()
                 configurarSessaoDeAudio()
                 if bridge.precisaRecriarWebView {
                     bridge.precisaRecriarWebView = false
@@ -262,14 +375,34 @@ struct ContentView: View {
     // página nova carrega.
     private func recarregarPaginaDoZero() {
         bridge.paginaCarregada = false
-        splashInicio = Date().addingTimeInterval(-1.0)
+        splashInicio = Date().addingTimeInterval(-2.3)
         splashEntrada = false
-        splashPulsando = false
+        splashEscala = 1.0
         splashVisivel = true
         withAnimation(.easeOut(duration: 0.45)) { splashEntrada = true }
-        withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) { splashPulsando = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 4) { fecharSplash() }
         bridge.geracaoWebView += 1
+    }
+
+    // As três batidas do coração da abertura (só na abertura fria): a
+    // logo incha no ritmo "tum-tum" — pico, meio-pico, repouso — nos
+    // mesmos instantes em que o motor háptico bate (ver PonteTatil).
+    private func comecarCoracaoDaAbertura() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
+            bridge.hatica.coracao()
+            for i in 0..<3 {
+                let base = Double(i) * 0.85
+                DispatchQueue.main.asyncAfter(deadline: .now() + base) {
+                    withAnimation(.easeOut(duration: 0.13)) { splashEscala = 1.13 }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        withAnimation(.easeInOut(duration: 0.14)) { splashEscala = 1.04 }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            withAnimation(.easeInOut(duration: 0.26)) { splashEscala = 1.0 }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private func fecharSplash() {
@@ -292,7 +425,7 @@ struct ContentView: View {
 // o k aparece.
 struct TelaDeAbertura: View {
     let entrada: Bool
-    let pulsando: Bool
+    let escala: CGFloat
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -304,10 +437,9 @@ struct TelaDeAbertura: View {
                 .resizable()
                 .scaledToFit()
                 .frame(width: 132, height: 132)
-                .scaleEffect(entrada ? (pulsando ? 1.055 : 1.0) : 0.82)
+                .scaleEffect(escala)
                 .opacity(entrada ? 1 : 0)
                 .animation(.easeOut(duration: 0.45), value: entrada)
-                .animation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true), value: pulsando)
         }
     }
 }
