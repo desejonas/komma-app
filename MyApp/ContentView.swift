@@ -4,7 +4,7 @@ import UIKit
 import Combine
 import AVFoundation
 
-// KommaTest — casca nativa do Komma (v9).
+// KommaTest — casca nativa do Komma (v10).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -41,6 +41,12 @@ import AVFoundation
 //     garante que a abertura nunca prende o app se a rede demorar.
 //     Na v9, o tempo mínimo em cena subiu pra ~1,6 s: com 0,55 s mal
 //     dava pra ver a entrada da logo (pedido do Jonas).
+//  7. Reconstrução da página na volta (v10): se o gancho da página
+//     confirma que soltou uma captura viva ao ir pra segundo plano,
+//     ao voltar a casca RECONSTRÓI a web view com um process pool
+//     novo — um processo de página novo, a mesma condição do fechar
+//     e abrir que sempre funcionou. Sem captura viva (ex.: só o
+//     metrônomo aberto), nada é reconstruído e a volta é instantânea.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -73,6 +79,8 @@ private enum KommaJS {
 final class KommaBridge: ObservableObject {
     @Published var modoAtual: String = "choice"
     @Published var paginaCarregada = false
+    @Published var geracaoWebView = 0
+    var precisaRecriarWebView = false
     weak var webView: WKWebView?
     let hatica = PonteTatil()
     private var timer: Timer?
@@ -95,9 +103,15 @@ final class KommaBridge: ObservableObject {
     func irParaMetronomo() { webView?.evaluateJavaScript(KommaJS.irParaMetronomo) }
 
     // Manda a página soltar o microfone por completo (ver o item 5 do
-    // cabeçalho): o app nunca pode morrer segurando a captura.
+    // cabeçalho): o app nunca pode morrer segurando a captura. Se a
+    // página confirma que soltou uma captura viva, a volta de segundo
+    // plano reconstrói a página do zero (item 7).
     func soltarMicrofonePraSaida() {
-        webView?.evaluateJavaScript("window.__kommaReleaseForExit && window.__kommaReleaseForExit()")
+        webView?.evaluateJavaScript("window.__kommaReleaseForExit ? window.__kommaReleaseForExit() : false") { [weak self] resultado, _ in
+            if let soltou = resultado as? Bool, soltou {
+                self?.precisaRecriarWebView = true
+            }
+        }
     }
 }
 
@@ -181,6 +195,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 KommaWebView(bridge: bridge)
                     .ignoresSafeArea(edges: .top)
+                    .id(bridge.geracaoWebView)
                 BarraDeVidro(modo: bridge.modoAtual,
                              afinador: { bridge.hatica.toqueForte(); bridge.irParaAfinador() },
                              metronomo: { bridge.hatica.toqueForte(); bridge.irParaMetronomo() })
@@ -219,6 +234,10 @@ struct ContentView: View {
                 desativarSessaoDeAudio()
             case .active:
                 configurarSessaoDeAudio()
+                if bridge.precisaRecriarWebView {
+                    bridge.precisaRecriarWebView = false
+                    recarregarPaginaDoZero()
+                }
             default:
                 break
             }
@@ -236,6 +255,21 @@ struct ContentView: View {
             try? sessao.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
             try? sessao.setActive(true)
         }
+    }
+
+    // Reconstrói a página com processo novo (item 7 do cabeçalho): a
+    // abertura reaparece por um respiro curto (~0,6 s) enquanto a
+    // página nova carrega.
+    private func recarregarPaginaDoZero() {
+        bridge.paginaCarregada = false
+        splashInicio = Date().addingTimeInterval(-1.0)
+        splashEntrada = false
+        splashPulsando = false
+        splashVisivel = true
+        withAnimation(.easeOut(duration: 0.45)) { splashEntrada = true }
+        withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) { splashPulsando = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { fecharSplash() }
+        bridge.geracaoWebView += 1
     }
 
     private func fecharSplash() {
@@ -314,6 +348,9 @@ struct KommaWebView: UIViewRepresentable {
 
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
+        // Pool novo a cada geração: reconstruir a web view é também
+        // trocar o processo da página (item 7 do cabeçalho).
+        config.processPool = WKProcessPool()
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
 
@@ -340,6 +377,11 @@ struct KommaWebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {
         bridge.webView = uiView
+    }
+
+    static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
+        uiView.stopLoading()
+        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
     }
 
     func makeCoordinator() -> Coordinator {
