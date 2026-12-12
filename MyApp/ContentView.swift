@@ -4,7 +4,7 @@ import UIKit
 import Combine
 import AVFoundation
 
-// KommaTest — casca nativa do Komma (v10).
+// KommaTest — casca nativa do Komma (v11).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -294,11 +294,13 @@ struct TelaDeAbertura: View {
     let entrada: Bool
     let pulsando: Bool
 
+    @Environment(\.colorScheme) private var colorScheme
+
     var body: some View {
         ZStack {
-            Color.black
+            (colorScheme == .dark ? Color.black : Color(red: 0.933, green: 0.945, blue: 0.965))
                 .ignoresSafeArea()
-            Image("KommaLogo")
+            Image(colorScheme == .dark ? "KommaLogo" : "KommaLogoClaro")
                 .resizable()
                 .scaledToFit()
                 .frame(width: 132, height: 132)
