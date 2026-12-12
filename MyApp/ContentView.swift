@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v16).
+// KommaTest — casca nativa do Komma (v17).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -73,6 +73,12 @@ import CoreHaptics
 //      tudum da abertura (comecarTudumDaAbertura) e o build quebrava
 //      com "cannot find in scope" — função restaurada, sem nenhuma
 //      outra mudança.
+//  13. Barrinha colada no ritmo da página (v17, pedidos do Jonas):
+//      (a) a distância entre os cartões e os botões do dock ficou
+//      igual à dos demais vãos — a moldura somava 10 pt em cima da
+//      margem inferior que a página já tem, e o vão dobrava; o
+//      respiro de cima saiu. (b) O botão do modo ativo NÃO fica mais
+//      todo azul: o vidro é idêntico nos dois estados.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -334,7 +340,6 @@ struct ContentView: View {
                 BarraDeVidro(modo: bridge.modoAtual,
                              afinador: { bridge.hatica.toqueForte(); bridge.irParaAfinador() },
                              metronomo: { bridge.hatica.toqueForte(); bridge.irParaMetronomo() })
-                    .padding(.top, 10)
                     .padding(.bottom, 6)
             }
             if splashVisivel {
@@ -493,10 +498,9 @@ struct BarraDeVidro: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 15)
         }
-        .glassEffect(ativo
-            ? .regular.tint(Color(red: 0.09, green: 0.47, blue: 0.95).opacity(0.55)).interactive()
-            : .regular.interactive(),
-            in: .capsule)
+        // Sem marcação azul no botão ativo (item 13): o vidro é o
+        // mesmo nos dois estados — quem mostra o modo é a própria tela.
+        .glassEffect(.regular.interactive(), in: .capsule)
     }
 }
 
