@@ -1,0 +1,299 @@
+import SwiftUI
+import WebKit
+import UIKit
+import Combine
+import AVFoundation
+
+// KommaTest — casca nativa do Komma (v7).
+// Carrega o site publicado dentro de uma WKWebView do próprio app.
+// O que a moldura faz além de emoldurar:
+//  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
+//     certos (toques, tap tempo, giro da roda de BPM, zona de afinado),
+//     mas o iPhone ignora esses pedidos na web. Um script injetado traduz
+//     cada pedido pra vibração real do aparelho, em intensidade cheia.
+//  2. Barrinha nativa em Liquid Glass, embaixo da página, com os dois
+//     modos (Diapasão / Metrônomo) comandando a página — peça de teste
+//     pra ver e tocar o material de vidro. Os botões dela também vibram.
+//  3. Sessão de áudio do app configurada pra tocar e captar ao mesmo
+//     tempo (playAndRecord, saída pelo alto-falante): sem isso, quando
+//     a captação do microfone entra, o iOS reconfigura o áudio por conta
+//     própria e os tons da página saem cortados e com chiado.
+//  4. A faixa da barrinha acompanha o tema do sistema: preta no escuro
+//     e no cinza-azulado claro da página (#eef1f6) no claro — nada de
+//     barra preta sobrando embaixo do app claro; o texto dos botões de
+//     vidro também se adapta (branco no escuro, escuro no claro).
+//  5. Ao ir pra segundo plano, a casca manda a página soltar o
+//     microfone por completo (window.__kommaReleaseForExit): se o
+//     processo morre segurando a captura, a próxima abertura a
+//     encontra travada — a liberação tem que acontecer antes, com o
+//     app ainda vivo. Ao voltar, um toque no diapasão liga de novo.
+//     Na v7, o gancho é chamado já no .inactive (o alternador de apps
+//     abre com o app ainda vivo — a página tem tempo de completar a
+//     liberação) e a sessão de áudio é DESATIVADA no fundo e religada
+//     na volta: trocar de app e voltar travava o microfone mesmo com
+//     a liberação da v6, porque o processo segue vivo; fechar e abrir
+//     funcionava justamente porque o processo morre.
+
+private enum KommaJS {
+    static let detectarModo = """
+    (function(){ function vis(id){ var el=document.getElementById(id); if(!el) return false; var s=window.getComputedStyle(el); return s.display!=='none' && s.visibility!=='hidden'; }
+    if (vis('metroScreen')) return 'metro'; if (vis('waitTunerBtn')) return 'choice'; return 'tuner'; })();
+    """
+
+    static let irParaAfinador = """
+    (function(){ function vis(id){ var el=document.getElementById(id); if(!el) return false; var s=window.getComputedStyle(el); return s.display!=='none' && s.visibility!=='hidden'; }
+    if (vis('metroScreen')) { var f=document.getElementById('metroForkBtn'); if (f) f.click(); }
+    else if (vis('waitTunerBtn')) { document.getElementById('waitTunerBtn').click(); } })();
+    """
+
+    static let irParaMetronomo = """
+    (function(){ function vis(id){ var el=document.getElementById(id); if(!el) return false; var s=window.getComputedStyle(el); return s.display!=='none' && s.visibility!=='hidden'; }
+    if (vis('metroScreen')) return;
+    if (vis('modeMetroBtn')) { document.getElementById('modeMetroBtn').click(); }
+    else if (vis('waitMetroBtn')) { document.getElementById('waitMetroBtn').click(); }
+    else if (window.openMetronome) { openMetronome(); } })();
+    """
+
+    // Troca o navigator.vibrate da página pela ponte nativa.
+    static let ponteTatil = """
+    (function(){ navigator.vibrate = function(pattern){ try { window.webkit.messageHandlers.kommaHaptics.postMessage(pattern == null ? 0 : pattern); } catch(e){} return true; }; })();
+    """
+}
+
+// MARK: - Ponte entre a página e o nativo
+
+final class KommaBridge: ObservableObject {
+    @Published var modoAtual: String = "choice"
+    weak var webView: WKWebView?
+    let hatica = PonteTatil()
+    private var timer: Timer?
+
+    func comecarAObservar() {
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self, let webView = self.webView else { return }
+            webView.evaluateJavaScript(KommaJS.detectarModo) { [weak self] resultado, _ in
+                if let modo = resultado as? String {
+                    DispatchQueue.main.async {
+                        if self?.modoAtual != modo { self?.modoAtual = modo }
+                    }
+                }
+            }
+        }
+    }
+
+    func irParaAfinador() { webView?.evaluateJavaScript(KommaJS.irParaAfinador) }
+    func irParaMetronomo() { webView?.evaluateJavaScript(KommaJS.irParaMetronomo) }
+
+    // Manda a página soltar o microfone por completo (ver o item 5 do
+    // cabeçalho): o app nunca pode morrer segurando a captura.
+    func soltarMicrofonePraSaida() {
+        webView?.evaluateJavaScript("window.__kommaReleaseForExit && window.__kommaReleaseForExit()")
+    }
+}
+
+// Recebe os pedidos de vibração da página e dispara a háptica de verdade,
+// sempre em intensidade cheia (pedido do Jonas: feedback tátil mais forte).
+// A página pede em milissegundos: o tique do dial (7 ms) vira um toque
+// leve; os botões (10–12 ms), um toque médio firme; tap tempo e o pulso
+// da zona de afinado (15–25 ms), um toque pesado; o padrão duplo de
+// "cravou no centro" ([18, 45, 18]) vira dois toques pesados no ritmo.
+final class PonteTatil: NSObject, WKScriptMessageHandler {
+    private let leve = UIImpactFeedbackGenerator(style: .light)
+    private let medio = UIImpactFeedbackGenerator(style: .medium)
+    private let pesado = UIImpactFeedbackGenerator(style: .heavy)
+
+    // Toque forte pros botões nativos da barrinha de vidro.
+    func toqueForte() {
+        DispatchQueue.main.async { [weak self] in self?.dispararPesado() }
+    }
+
+    private func dispararPesado() {
+        pesado.impactOccurred(intensity: 1.0)
+        pesado.prepare()
+    }
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == "kommaHaptics" else { return }
+
+        // Padrão em lista: toque duplo (ex.: [18, 45, 18] = vibra, pausa, vibra).
+        if let lista = message.body as? [NSNumber], lista.count >= 3 {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.dispararPesado()
+                let espera = Double(lista[0].intValue + lista[1].intValue) / 1000.0
+                DispatchQueue.main.asyncAfter(deadline: .now() + espera) { [weak self] in
+                    self?.dispararPesado()
+                }
+            }
+            return
+        }
+
+        var ms = 0
+        if let numero = message.body as? NSNumber {
+            ms = numero.intValue
+        } else if let lista = message.body as? [NSNumber], let primeiro = lista.first {
+            ms = primeiro.intValue
+        }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            switch ms {
+            case 0:
+                break
+            case 1...8:
+                self.leve.impactOccurred(intensity: 1.0)
+                self.leve.prepare()
+            case 9...13:
+                self.medio.impactOccurred(intensity: 1.0)
+                self.medio.prepare()
+            default:
+                self.dispararPesado()
+            }
+        }
+    }
+}
+
+// MARK: - Tela
+
+struct ContentView: View {
+    @StateObject private var bridge = KommaBridge()
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        ZStack {
+            (colorScheme == .dark ? Color.black : Color(red: 0.933, green: 0.945, blue: 0.965))
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                KommaWebView(bridge: bridge)
+                    .ignoresSafeArea(edges: .top)
+                BarraDeVidro(modo: bridge.modoAtual,
+                             afinador: { bridge.hatica.toqueForte(); bridge.irParaAfinador() },
+                             metronomo: { bridge.hatica.toqueForte(); bridge.irParaMetronomo() })
+                    .padding(.top, 10)
+                    .padding(.bottom, 6)
+            }
+        }
+        .onAppear {
+            configurarSessaoDeAudio()
+            bridge.comecarAObservar()
+        }
+        .onChange(of: scenePhase) { _, fase in
+            switch fase {
+            case .inactive:
+                bridge.soltarMicrofonePraSaida()
+            case .background:
+                bridge.soltarMicrofonePraSaida()
+                desativarSessaoDeAudio()
+            case .active:
+                configurarSessaoDeAudio()
+            default:
+                break
+            }
+        }
+    }
+
+    // Uma sessão só, estável, pra tocar e captar: é o que impede o iOS de
+    // reconfigurar o áudio no meio de um tom quando o microfone entra.
+    // Roda fora da thread principal: ativar a sessão pode demorar um
+    // instante, e o Xcode alerta ("AVAudioSession Hang Risk") se isso
+    // for feito na thread da interface.
+    private func configurarSessaoDeAudio() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let sessao = AVAudioSession.sharedInstance()
+            try? sessao.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
+            try? sessao.setActive(true)
+        }
+    }
+
+    // Desligar a sessão no fundo força o sistema a desmontar a rota de
+    // captura; religar na volta (configurarSessaoDeAudio) a monta do zero.
+    private func desativarSessaoDeAudio() {
+        DispatchQueue.global(qos: .userInitiated).async {
+            try? AVAudioSession.sharedInstance().setActive(false)
+        }
+    }
+}
+
+// A barrinha de Liquid Glass: dois botões de vidro que trocam o modo.
+struct BarraDeVidro: View {
+    let modo: String
+    let afinador: () -> Void
+    let metronomo: () -> Void
+
+    var body: some View {
+        GlassEffectContainer(spacing: 10) {
+            HStack(spacing: 10) {
+                botao(titulo: "Diapasão", simbolo: "tuningfork", ativo: modo == "tuner", acao: afinador)
+                botao(titulo: "Metrônomo", simbolo: "metronome", ativo: modo == "metro", acao: metronomo)
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func botao(titulo: String, simbolo: String, ativo: Bool, acao: @escaping () -> Void) -> some View {
+        Button(action: acao) {
+            Label(titulo, systemImage: simbolo)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 11)
+        }
+        .glassEffect(ativo
+            ? .regular.tint(Color(red: 0.09, green: 0.47, blue: 0.95).opacity(0.55)).interactive()
+            : .regular.interactive(),
+            in: .capsule)
+    }
+}
+
+// MARK: - A página dentro do app
+
+struct KommaWebView: UIViewRepresentable {
+    let bridge: KommaBridge
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+
+        // Injeta a ponte do tátil antes de a página carregar.
+        let script = WKUserScript(source: KommaJS.ponteTatil,
+                                  injectionTime: .atDocumentStart,
+                                  forMainFrameOnly: false)
+        config.userContentController.addUserScript(script)
+        config.userContentController.add(bridge.hatica, name: "kommaHaptics")
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.uiDelegate = context.coordinator
+        webView.scrollView.bounces = false
+        webView.isOpaque = false
+        webView.backgroundColor = .black
+        bridge.webView = webView
+
+        if let url = URL(string: "https://desejonas.github.io/komma/") {
+            webView.load(URLRequest(url: url))
+        }
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {
+        bridge.webView = uiView
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    class Coordinator: NSObject, WKUIDelegate {
+        // Quando a página pede microfone/câmera, o app concede —
+        // o iOS mostra o pedido de permissão do app na primeira vez.
+        func webView(_ webView: WKWebView,
+                     requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+                     initiatedByFrame frame: WKFrameInfo,
+                     type: WKMediaCaptureType,
+                     decisionHandler: @escaping (WKPermissionDecision) -> Void) {
+            decisionHandler(.grant)
+        }
+    }
+}
