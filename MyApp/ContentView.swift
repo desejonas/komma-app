@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v19).
+// KommaTest — casca nativa do Komma (v20).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -95,6 +95,13 @@ import CoreHaptics
 //      Metrônomo) dirigido por toque, arrasto ou pela página, com
 //      a largura da lente pulsando pelo seno do progresso e o
 //      conteúdo da opção sob a lente levemente ampliado.
+//  16. Arrasto centrado no dedo (v20, pedido do Jonas — ele testou
+//      a barra de instrumento da página, v73, e pediu o dock
+//      "assim também"): na v19 a lente se movia pelo DESLOCAMENTO
+//      do dedo a partir do ponto inicial; agora, igual à página, a
+//      lente fica CENTRADA no dedo durante o arrasto (posição
+//      absoluta do toque dentro da barra), estica no meio do
+//      caminho e encaixa na opção mais perto ao soltar.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -491,7 +498,6 @@ struct BarraDeVidro: View {
     // Posição contínua da lente: 0 = Diapasão, 1 = Metrônomo.
     @State private var progresso: CGFloat = 0
     @State private var arrastando = false
-    @State private var progressoInicial: CGFloat = 0
     @State private var larguraOpcao: CGFloat = 1
 
     // Letra branca no escuro; no claro, tinta escura — branca sumiria
@@ -528,13 +534,12 @@ struct BarraDeVidro: View {
             .glassEffect(.regular, in: .capsule)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 8)
+                DragGesture(minimumDistance: 8, coordinateSpace: .local)
                     .onChanged { valor in
-                        if !arrastando {
-                            arrastando = true
-                            progressoInicial = progresso
-                        }
-                        progresso = min(1, max(0, progressoInicial + valor.translation.width / larguraOpcao))
+                        arrastando = true
+                        // A lente fica CENTRADA no dedo (item 16):
+                        // posição absoluta do toque dentro da barra.
+                        progresso = min(1, max(0, (valor.location.x - 4 - larguraOpcao / 2) / larguraOpcao))
                     }
                     .onEnded { _ in
                         arrastando = false
