@@ -4,7 +4,7 @@ import UIKit
 import Combine
 import AVFoundation
 
-// KommaTest — casca nativa do Komma (v8).
+// KommaTest — casca nativa do Komma (v9).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -39,6 +39,8 @@ import AVFoundation
 //     e o app aparece inteiro de uma vez (antes a barrinha de vidro
 //     renderizava primeiro e a página chegava depois). Um teto de 4 s
 //     garante que a abertura nunca prende o app se a rede demorar.
+//     Na v9, o tempo mínimo em cena subiu pra ~1,6 s: com 0,55 s mal
+//     dava pra ver a entrada da logo (pedido do Jonas).
 
 private enum KommaJS {
     static let detectarModo = """
@@ -168,6 +170,7 @@ struct ContentView: View {
     @State private var splashVisivel = true
     @State private var splashEntrada = false
     @State private var splashPulsando = false
+    @State private var splashInicio = Date()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
@@ -200,8 +203,11 @@ struct ContentView: View {
         }
         .onChange(of: bridge.paginaCarregada) { _, carregada in
             if carregada {
-                // Um respiro curto pra entrada da logo ser vista.
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { fecharSplash() }
+                // A logo fica pelo menos ~1,6 s em cena (pedido do
+                // Jonas: com 0,55 s mal dava pra ver a entrada).
+                let decorrido = Date().timeIntervalSince(splashInicio)
+                let espera = max(0.35, 1.6 - decorrido)
+                DispatchQueue.main.asyncAfter(deadline: .now() + espera) { fecharSplash() }
             }
         }
         .onChange(of: scenePhase) { _, fase in
