@@ -4,7 +4,7 @@ import UIKit
 import Combine
 import AVFoundation
 
-// KommaTest — casca nativa do Komma (v7).
+// KommaTest — casca nativa do Komma (v8).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -33,6 +33,12 @@ import AVFoundation
 //     na volta: trocar de app e voltar travava o microfone mesmo com
 //     a liberação da v6, porque o processo segue vivo; fechar e abrir
 //     funcionava justamente porque o processo morre.
+//  6. Tela de abertura (v8, pedido do Jonas): o app nasce com a tela
+//     toda preta e só a logo no centro, entrando e pulsando de leve,
+//     até a página terminar de carregar — aí a abertura some num fade
+//     e o app aparece inteiro de uma vez (antes a barrinha de vidro
+//     renderizava primeiro e a página chegava depois). Um teto de 4 s
+//     garante que a abertura nunca prende o app se a rede demorar.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -64,6 +70,7 @@ private enum KommaJS {
 
 final class KommaBridge: ObservableObject {
     @Published var modoAtual: String = "choice"
+    @Published var paginaCarregada = false
     weak var webView: WKWebView?
     let hatica = PonteTatil()
     private var timer: Timer?
@@ -158,6 +165,9 @@ final class PonteTatil: NSObject, WKScriptMessageHandler {
 
 struct ContentView: View {
     @StateObject private var bridge = KommaBridge()
+    @State private var splashVisivel = true
+    @State private var splashEntrada = false
+    @State private var splashPulsando = false
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
 
@@ -174,10 +184,25 @@ struct ContentView: View {
                     .padding(.top, 10)
                     .padding(.bottom, 6)
             }
+            if splashVisivel {
+                TelaDeAbertura(entrada: splashEntrada, pulsando: splashPulsando)
+                    .transition(.opacity)
+                    .zIndex(1)
+            }
         }
         .onAppear {
             configurarSessaoDeAudio()
             bridge.comecarAObservar()
+            withAnimation(.easeOut(duration: 0.45)) { splashEntrada = true }
+            withAnimation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true)) { splashPulsando = true }
+            // Teto de segurança: a abertura nunca prende o app.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { fecharSplash() }
+        }
+        .onChange(of: bridge.paginaCarregada) { _, carregada in
+            if carregada {
+                // Um respiro curto pra entrada da logo ser vista.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { fecharSplash() }
+            }
         }
         .onChange(of: scenePhase) { _, fase in
             switch fase {
@@ -207,11 +232,40 @@ struct ContentView: View {
         }
     }
 
+    private func fecharSplash() {
+        guard splashVisivel else { return }
+        withAnimation(.easeOut(duration: 0.4)) { splashVisivel = false }
+    }
+
     // Desligar a sessão no fundo força o sistema a desmontar a rota de
     // captura; religar na volta (configurarSessaoDeAudio) a monta do zero.
     private func desativarSessaoDeAudio() {
         DispatchQueue.global(qos: .userInitiated).async {
             try? AVAudioSession.sharedInstance().setActive(false)
+        }
+    }
+}
+
+// A tela de abertura: preto total e a logo no centro, entrando e
+// pulsando de leve enquanto a página carrega. A imagem da logo é o
+// quadrado preto com o k azul — sobre o preto, o quadrado some e só
+// o k aparece.
+struct TelaDeAbertura: View {
+    let entrada: Bool
+    let pulsando: Bool
+
+    var body: some View {
+        ZStack {
+            Color.black
+                .ignoresSafeArea()
+            Image("KommaLogo")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 132, height: 132)
+                .scaleEffect(entrada ? (pulsando ? 1.055 : 1.0) : 0.82)
+                .opacity(entrada ? 1 : 0)
+                .animation(.easeOut(duration: 0.45), value: entrada)
+                .animation(.easeInOut(duration: 0.95).repeatForever(autoreverses: true), value: pulsando)
         }
     }
 }
@@ -266,6 +320,7 @@ struct KommaWebView: UIViewRepresentable {
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.uiDelegate = context.coordinator
+        webView.navigationDelegate = context.coordinator
         webView.scrollView.bounces = false
         webView.isOpaque = false
         webView.backgroundColor = .black
@@ -282,10 +337,30 @@ struct KommaWebView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        Coordinator(bridge: bridge)
     }
 
-    class Coordinator: NSObject, WKUIDelegate {
+    class Coordinator: NSObject, WKUIDelegate, WKNavigationDelegate {
+        let bridge: KommaBridge
+
+        init(bridge: KommaBridge) {
+            self.bridge = bridge
+        }
+
+        // Página pronta (ou falhou): a tela de abertura pode sair.
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            let bridge = self.bridge
+            DispatchQueue.main.async {
+                if !bridge.paginaCarregada { bridge.paginaCarregada = true }
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+            let bridge = self.bridge
+            DispatchQueue.main.async {
+                if !bridge.paginaCarregada { bridge.paginaCarregada = true }
+            }
+        }
         // Quando a página pede microfone/câmera, o app concede —
         // o iOS mostra o pedido de permissão do app na primeira vez.
         func webView(_ webView: WKWebView,
