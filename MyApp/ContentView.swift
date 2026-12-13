@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v31).
+// KommaTest — casca nativa do Komma (v32).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -227,6 +227,11 @@ import CoreHaptics
 //      comando usa window.__kommaGoHome() (página v94+) com
 //      reserva pros botões "k" atuais; o rótulo segue o idioma
 //      pela chave "home" dos rótulos do dock.
+//  29. Glifo do Início próprio (v32, referência do Jonas): a
+//      casinha do dock é a silhueta chapada com a porta em arco
+//      vazada (estilo do ícone inicial do Instagram), desenhada
+//      como imagem template no Inicio.imageset — sai o house.fill
+//      do SF Symbols.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -825,14 +830,7 @@ struct DockDoSistema: View {
         let rotuloAjustes = bridge.rotuloAjustes
         return TabView(selection: $selecao) {
             Color.clear.allowsHitTesting(false)
-                .tabItem {
-                    // Item 28: Início — casa preenchida, 15 pt, na
-                    // família visual da engrenagem.
-                    Image(uiImage: UIImage(systemName: "house.fill",
-                                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))!
-                        .withRenderingMode(.alwaysTemplate))
-                    Text(rotuloInicio)
-                }
+                .tabItem { Label(rotuloInicio, image: "Inicio") }
                 .tag("home")
             Color.clear.allowsHitTesting(false)
                 .tabItem { Label(rotuloAfinador, image: "Diapasao") }
