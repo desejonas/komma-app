@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v22).
+// KommaTest — casca nativa do Komma (v23).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -131,6 +131,18 @@ import CoreHaptics
 //      atravessam e chegam aos botões e ao gesto de arrasto. O
 //      material é o Liquid Glass público do iOS 26 — não é recurso
 //      exclusivo dos apps da Apple; o que faltava era a camada.
+//  19. Correção da v22 + dock no idioma da página (v23, vereditos
+//      do Jonas no aparelho): a lente POR CIMA não funcionou — o
+//      vidro interativo nessa camada capturou os toques (o arrasto
+//      morreu) e a cápsula saiu escura e opaca, escondendo o rótulo
+//      debaixo dela. A lente VOLTOU ao fundo da barra, exatamente
+//      como na v20 (arrasto centrado no dedo + toque, comportamento
+//      que o Jonas aprovou): com a API pública, refração sobre os
+//      próprios rótulos sem quebrar o toque não é alcançável — a
+//      barra de abas do Apple Music é um componente privado. E os
+//      rótulos do dock agora seguem o idioma da página (v77): a
+//      casca lê window.__kommaDockLabels a cada segundo e troca
+//      "Diapasão/Metrônomo" pela língua ativa do Komma.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -152,6 +164,11 @@ private enum KommaJS {
     else if (window.openMetronome) { openMetronome(); } })();
     """
 
+    // Rótulos do dock no idioma ativo da página (item 19).
+    static let rotulosDock = """
+    (function(){ return window.__kommaDockLabels ? JSON.stringify(window.__kommaDockLabels) : ''; })();
+    """
+
     // Troca o navigator.vibrate da página pela ponte nativa.
     static let ponteTatil = """
     (function(){ navigator.vibrate = function(pattern){ try { window.webkit.messageHandlers.kommaHaptics.postMessage(pattern == null ? 0 : pattern); } catch(e){} return true; }; })();
@@ -162,6 +179,8 @@ private enum KommaJS {
 
 final class KommaBridge: ObservableObject {
     @Published var modoAtual: String = "choice"
+    @Published var rotuloAfinador: String = "Diapasão"
+    @Published var rotuloMetronomo: String = "Metrônomo"
     @Published var paginaCarregada = false
     @Published var geracaoWebView = 0
     var precisaRecriarWebView = false
@@ -195,6 +214,18 @@ final class KommaBridge: ObservableObject {
                             self.geracaoWebView += 1
                         }
                     }
+                }
+            }
+            // Item 19: os rótulos do dock seguem o idioma da página.
+            webView.evaluateJavaScript(KommaJS.rotulosDock) { [weak self] resultado, _ in
+                guard let texto = resultado as? String, !texto.isEmpty,
+                      let dados = texto.data(using: .utf8),
+                      let obj = try? JSONSerialization.jsonObject(with: dados) as? [String: String],
+                      let a = obj["tuner"], let m = obj["metro"] else { return }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if self.rotuloAfinador != a { self.rotuloAfinador = a }
+                    if self.rotuloMetronomo != m { self.rotuloMetronomo = m }
                 }
             }
         }
@@ -563,17 +594,15 @@ struct BarraDeVidro: View {
     var body: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 0) {
-                botao(titulo: "Diapasão", simbolo: "tuningfork", indice: 0, acao: afinador)
-                botao(titulo: "Metrônomo", simbolo: "metronome", indice: 1, acao: metronomo)
+                botao(titulo: bridge.rotuloAfinador, simbolo: "tuningfork", indice: 0, acao: afinador)
+                botao(titulo: bridge.rotuloMetronomo, simbolo: "metronome", indice: 1, acao: metronomo)
             }
             .padding(4)
-            .overlay {
-                // Item 18 (v22): a lente saiu do FUNDO da barra e
-                // agora viaja POR CIMA do conteúdo (ícones e textos
-                // embaixo dela) — é essa camada que faz o vidro
-                // refratar o que está sob ele, como no Apple Music.
-                // Sem hit testing: os toques a atravessam e chegam
-                // aos botões e ao gesto de arrasto da barra.
+            .background {
+                // Item 19 (v23): a lente de volta ao FUNDO da barra,
+                // como na v20 — a tentativa de pô-la por cima (v22)
+                // quebrou o arrasto e escondeu os rótulos no
+                // aparelho do Jonas.
                 GeometryReader { geo in
                     let larg = (geo.size.width - 8) / 2
                     let largLente = larg * (1 + 0.22 * estica)
@@ -581,10 +610,7 @@ struct BarraDeVidro: View {
                         .fill(.clear)
                         .frame(width: largLente, height: geo.size.height - 8)
                         .glassEffect(.regular.interactive(), in: .capsule)
-                        .shadow(color: .black.opacity(arrastando ? 0.28 : 0.12), radius: arrastando ? 12 : 6, y: 3)
-                        .scaleEffect(arrastando ? 1.04 : 1.0)
                         .offset(x: 4 + progresso * larg - (largLente - larg) / 2, y: 4)
-                        .allowsHitTesting(false)
                         .onAppear { larguraOpcao = larg }
                         .onChange(of: geo.size.width) { _, _ in larguraOpcao = larg }
                 }
