@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v29).
+// KommaTest — casca nativa do Komma (v30).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -196,6 +196,17 @@ import CoreHaptics
 //      a seleção volta (sem comandar a página) para a última aba
 //      de modo (diapasão ou metrônomo), e o toque seguinte em
 //      Ajustes volta a disparar.
+//  26. Navegação do dock insistente + engrenagem chapada (v30,
+//      pedidos do Jonas): (a) às vezes o toque no dock não levava
+//      à página e ficava travado na tela atual — a chamada única
+//      se perdia na carga/troca de webview, a mesma classe da
+//      falha dos Ajustes. Agora cada comando de navegação vira
+//      uma INTENÇÃO: a ponte reenvia o comando a cada segundo
+//      até o modo reportado pela página ser o destino (máx. ~6
+//      tentativas), e um toque novo substitui a intenção. (b) A
+//      engrenagem do dock vira gearshape.fill — PREENCHIDA,
+//      chapada, sem contorno — em 15 pt, hierarquicamente menor
+//      que os glifos do diapasão e do metrônomo.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -286,6 +297,18 @@ final class KommaBridge: ObservableObject {
                             self.reconstrucaoNestaEscolhaFeita = true
                             self.geracaoWebView += 1
                         }
+                        // Item 26: intenção de navegação pendente —
+                        // reenvia o comando até o modo ser o destino.
+                        if let destino = self.destinoPendente {
+                            if destino == modo {
+                                self.destinoPendente = nil
+                            } else if self.tentativasDestino < 6 {
+                                self.tentativasDestino += 1
+                                self.executarNavegacao(para: destino)
+                            } else {
+                                self.destinoPendente = nil
+                            }
+                        }
                     }
                 }
             }
@@ -313,9 +336,27 @@ final class KommaBridge: ObservableObject {
         }
     }
 
-    func irParaAfinador() { webView?.evaluateJavaScript(KommaJS.irParaAfinador) }
-    func irParaMetronomo() { webView?.evaluateJavaScript(KommaJS.irParaMetronomo) }
-    func irParaAjustes() { webView?.evaluateJavaScript(KommaJS.irParaAjustes) }
+    // Item 26: intenção de navegação do dock, reenviada até valer.
+    private var destinoPendente: String? = nil
+    private var tentativasDestino: Int = 0
+
+    private func executarNavegacao(para destino: String) {
+        switch destino {
+        case "metro": webView?.evaluateJavaScript(KommaJS.irParaMetronomo)
+        case "settings": webView?.evaluateJavaScript(KommaJS.irParaAjustes)
+        default: webView?.evaluateJavaScript(KommaJS.irParaAfinador)
+        }
+    }
+
+    private func navegar(para destino: String) {
+        destinoPendente = destino
+        tentativasDestino = 0
+        executarNavegacao(para: destino)
+    }
+
+    func irParaAfinador() { navegar(para: "tuner") }
+    func irParaMetronomo() { navegar(para: "metro") }
+    func irParaAjustes() { navegar(para: "settings") }
 
     // Manda a página soltar o microfone por completo (ver o item 5 do
     // cabeçalho): o app nunca pode morrer segurando a captura. Se a
@@ -687,9 +728,10 @@ struct DockDoSistema: View {
                 .tag("metro")
             Color.clear.allowsHitTesting(false)
                 .tabItem {
-                    // Item 24: engrenagem menor, na proporção dos glifos.
-                    Image(uiImage: UIImage(systemName: "gearshape",
-                                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))!
+                    // Itens 24/26: engrenagem PREENCHIDA (chapada)
+                    // e bem menor que os glifos do dock.
+                    Image(uiImage: UIImage(systemName: "gearshape.fill",
+                                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))!
                         .withRenderingMode(.alwaysTemplate))
                     Text(rotuloAjustes)
                 }
