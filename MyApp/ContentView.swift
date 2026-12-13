@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v33).
+// KommaTest — casca nativa do Komma (v34).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -246,6 +246,13 @@ import CoreHaptics
 //      imagens template de mesma altura ótica (~52 px @3x) —
 //      casinha normalizada, engrenagem desenhada no Ajustes.
 //      imageset; DockDoSistema e a TabView saem do arquivo.
+//  31. A LENTE volta a ser visível nos dois temas (v34, Jonas):
+//      na v33 ela era só vidro interativo sobre preenchimento
+//      transparente, aninhada dentro do vidro da barra — no modo
+//      claro ela sumia. Agora a cápsula tem presença própria:
+//      tinta da cor do glifo (branco 16% no escuro, tinta 10% no
+//      claro) + vidro regular (sem o interativo) + sombra suave
+//      projetada. Posição, esticada e arrasto idênticos.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -871,9 +878,10 @@ struct BarraDeVidro: View {
                     let larg = (geo.size.width - 8) / 4
                     let largLente = larg * (1 + 0.22 * estica)
                     Capsule()
-                        .fill(.clear)
+                        .fill(corDoGlifo.opacity(colorScheme == .dark ? 0.16 : 0.10))
                         .frame(width: largLente, height: geo.size.height - 8)
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .glassEffect(.regular, in: .capsule)
+                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 6, y: 2)
                         .offset(x: 4 + progresso * larg - (largLente - larg) / 2, y: 4)
                         .onAppear { larguraOpcao = larg }
                         .onChange(of: geo.size.width) { _, _ in larguraOpcao = larg }
