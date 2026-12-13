@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v30).
+// KommaTest — casca nativa do Komma (v31).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -207,6 +207,26 @@ import CoreHaptics
 //      engrenagem do dock vira gearshape.fill — PREENCHIDA,
 //      chapada, sem contorno — em 15 pt, hierarquicamente menor
 //      que os glifos do diapasão e do metrônomo.
+//  27. Canal de mensagens (v31, fase 1 da nova arquitetura,
+//      aprovada pelo Jonas): a página (v93+) AVISA a moldura por
+//      eventos (WKScriptMessageHandler "kommaEventos") — pronto,
+//      modo, rótulos, tema e ajustes — em vez de ser consultada a
+//      cada segundo. Com o canal ativo, a sondagem só roda quando
+//      há uma intenção de navegação pendente (pra dirigi-la); sem
+//      canal (página antiga), a sondagem de 1 s segue como reserva.
+//      Os ajustes da página são ESPELHADOS em UserDefaults e
+//      devolvidos à página (__kommaAplicarAjustes) quando ela
+//      nasce sem ajustes salvos — o armazenamento da webview pode
+//      ser apagado pelo sistema, o espelho não.
+//  28. Dock de QUATRO botões (v31, pedido do Jonas): com 3 abas a
+//      barra não alinhava as margens com os cartões da página;
+//      a quarta aba é INÍCIO (casa preenchida, 15 pt, família da
+//      engrenagem) — completa o mapa do app (Início, Diapasão,
+//      Metrônomo, Ajustes) e resolve de vez a armadilha do item
+//      25: na tela de escolha, a seleção repousa em Início. O
+//      comando usa window.__kommaGoHome() (página v94+) com
+//      reserva pros botões "k" atuais; o rótulo segue o idioma
+//      pela chave "home" dos rótulos do dock.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -218,6 +238,14 @@ private enum KommaJS {
     // Item 23: abre a página de Ajustes da página (v86).
     static let irParaAjustes = """
     (function(){ if (window.__kommaOpenSettings) window.__kommaOpenSettings(); })();
+    """
+
+    // Item 28: volta à tela de escolha (Início).
+    static let irParaInicio = """
+    (function(){ if (window.__kommaGetMode && window.__kommaGetMode() === 'choice') return;
+    if (window.__kommaGoHome) { window.__kommaGoHome(); return; }
+    var b = document.getElementById('brandKBtn') || document.getElementById('metroHomeBtn');
+    if (b) b.click(); })();
     """
 
     // Item 23: o tema manual escolhido nos Ajustes da página.
@@ -250,6 +278,19 @@ private enum KommaJS {
     """
 }
 
+// MARK: - Canal de eventos da página (item 27)
+
+final class PonteEventos: NSObject, WKScriptMessageHandler {
+    weak var ponte: KommaBridge?
+
+    func userContentController(_ userContentController: WKUserContentController,
+                               didReceive message: WKScriptMessage) {
+        guard message.name == "kommaEventos",
+              let corpo = message.body as? [String: Any] else { return }
+        ponte?.receberEvento(corpo)
+    }
+}
+
 // MARK: - Ponte entre a página e o nativo
 
 final class KommaBridge: ObservableObject {
@@ -257,6 +298,7 @@ final class KommaBridge: ObservableObject {
     @Published var rotuloAfinador: String = "Diapasão"
     @Published var rotuloMetronomo: String = "Metrônomo"
     @Published var rotuloAjustes: String = "Ajustes"
+    @Published var rotuloInicio: String = "Início"
     // Item 23: tema manual da página ("", "light" ou "dark").
     @Published var temaEscolha: String = ""
 
@@ -273,46 +315,31 @@ final class KommaBridge: ObservableObject {
     var reconstrucaoNestaEscolhaFeita = false
     weak var webView: WKWebView?
     let hatica = PonteTatil()
+    // Item 27: canal de eventos da página.
+    let eventos = PonteEventos()
+    @Published var canalAtivo = false
     private var timer: Timer?
+
+    init() {
+        eventos.ponte = self
+    }
 
     func comecarAObservar() {
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             guard let self, let webView = self.webView else { return }
-            webView.evaluateJavaScript(KommaJS.detectarModo) { [weak self] resultado, _ in
-                if let modo = resultado as? String {
-                    DispatchQueue.main.async {
-                        guard let self else { return }
-                        if self.modoAtual != modo { self.modoAtual = modo }
-                        // Item 17: entrou num modo com captura — a
-                        // próxima ida à escolha rearma a reconstrução.
-                        if modo == "tuner" || modo == "metro" {
-                            self.jaAbriuModoComCaptura = true
-                            self.reconstrucaoNestaEscolhaFeita = false
-                        }
-                        // Item 17: chegou à escolha com captura já
-                        // usada — reconstrói a página por baixo da
-                        // própria escolha, uma vez por permanência.
-                        if modo == "choice" && self.jaAbriuModoComCaptura && !self.reconstrucaoNestaEscolhaFeita {
-                            self.reconstrucaoNestaEscolhaFeita = true
-                            self.geracaoWebView += 1
-                        }
-                        // Item 26: intenção de navegação pendente —
-                        // reenvia o comando até o modo ser o destino.
-                        if let destino = self.destinoPendente {
-                            if destino == modo {
-                                self.destinoPendente = nil
-                            } else if self.tentativasDestino < 6 {
-                                self.tentativasDestino += 1
-                                self.executarNavegacao(para: destino)
-                            } else {
-                                self.destinoPendente = nil
-                            }
-                        }
+            // Item 27: com o canal ativo e nenhuma intenção pendente,
+            // a sondagem descansa — a página avisa sozinha.
+            let sondarModo = !(self.canalAtivo && self.destinoPendente == nil)
+            if sondarModo {
+                webView.evaluateJavaScript(KommaJS.detectarModo) { [weak self] resultado, _ in
+                    if let modo = resultado as? String {
+                        DispatchQueue.main.async { self?.processarModo(modo) }
                     }
                 }
             }
             // Item 19: os rótulos do dock seguem o idioma da página.
+            if !self.canalAtivo {
             webView.evaluateJavaScript(KommaJS.rotulosDock) { [weak self] resultado, _ in
                 guard let texto = resultado as? String, !texto.isEmpty,
                       let dados = texto.data(using: .utf8),
@@ -323,6 +350,7 @@ final class KommaBridge: ObservableObject {
                     if self.rotuloAfinador != a { self.rotuloAfinador = a }
                     if self.rotuloMetronomo != m { self.rotuloMetronomo = m }
                     if let s = obj["settings"], self.rotuloAjustes != s { self.rotuloAjustes = s }
+                    if let h = obj["home"], self.rotuloInicio != h { self.rotuloInicio = h }
                 }
             }
             // Item 23: o tema manual dos Ajustes comanda o app.
@@ -333,7 +361,81 @@ final class KommaBridge: ObservableObject {
                     if self.temaEscolha != tema { self.temaEscolha = tema }
                 }
             }
+            }
         }
+    }
+
+    // O modo reportado — pela sondagem (reserva) ou pelo canal de
+    // eventos (item 27) — passa sempre por aqui.
+    func processarModo(_ modo: String) {
+        if modoAtual != modo { modoAtual = modo }
+        // Item 17: entrou num modo com captura — a próxima ida à
+        // escolha rearma a reconstrução.
+        if modo == "tuner" || modo == "metro" {
+            jaAbriuModoComCaptura = true
+            reconstrucaoNestaEscolhaFeita = false
+        }
+        // Item 17: chegou à escolha com captura já usada —
+        // reconstrói a página por baixo da própria escolha, uma
+        // vez por permanência.
+        if modo == "choice" && jaAbriuModoComCaptura && !reconstrucaoNestaEscolhaFeita {
+            reconstrucaoNestaEscolhaFeita = true
+            geracaoWebView += 1
+        }
+        // Item 26: intenção de navegação pendente — reenvia o
+        // comando até o modo ser o destino.
+        if let destino = destinoPendente {
+            if destino == modo {
+                destinoPendente = nil
+            } else if tentativasDestino < 6 {
+                tentativasDestino += 1
+                executarNavegacao(para: destino)
+            } else {
+                destinoPendente = nil
+            }
+        }
+    }
+
+    // Item 27: eventos que a página posta pelo canal.
+    func receberEvento(_ corpo: [String: Any]) {
+        guard let tipo = corpo["tipo"] as? String else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !self.canalAtivo { self.canalAtivo = true }
+            switch tipo {
+            case "modo":
+                if let modo = corpo["modo"] as? String { self.processarModo(modo) }
+            case "rotulos":
+                if let a = corpo["tuner"] as? String, self.rotuloAfinador != a { self.rotuloAfinador = a }
+                if let m = corpo["metro"] as? String, self.rotuloMetronomo != m { self.rotuloMetronomo = m }
+                if let s = corpo["settings"] as? String, self.rotuloAjustes != s { self.rotuloAjustes = s }
+                if let h = corpo["home"] as? String, self.rotuloInicio != h { self.rotuloInicio = h }
+            case "tema":
+                let tema = (corpo["tema"] as? String) ?? ""
+                if self.temaEscolha != tema { self.temaEscolha = tema }
+            case "ajustes":
+                if let ajustes = corpo["ajustes"] as? [String: Any] { self.salvarEspelhoDeAjustes(ajustes) }
+            case "pronto":
+                if let ajustes = corpo["ajustes"] as? [String: Any] { self.salvarEspelhoDeAjustes(ajustes) }
+                let tinha = (corpo["tinhaSalvo"] as? Bool) ?? true
+                if !tinha { self.restaurarAjustesSeHouver() }
+            default:
+                break
+            }
+        }
+    }
+
+    // Item 27: o espelho dos ajustes, fora da webview.
+    private func salvarEspelhoDeAjustes(_ ajustes: [String: Any]) {
+        if let dados = try? JSONSerialization.data(withJSONObject: ajustes),
+           let texto = String(data: dados, encoding: .utf8) {
+            UserDefaults.standard.set(texto, forKey: "kommaAjustesEspelho")
+        }
+    }
+
+    private func restaurarAjustesSeHouver() {
+        guard let texto = UserDefaults.standard.string(forKey: "kommaAjustesEspelho") else { return }
+        webView?.evaluateJavaScript("window.__kommaAplicarAjustes && window.__kommaAplicarAjustes(\(texto));")
     }
 
     // Item 26: intenção de navegação do dock, reenviada até valer.
@@ -344,6 +446,7 @@ final class KommaBridge: ObservableObject {
         switch destino {
         case "metro": webView?.evaluateJavaScript(KommaJS.irParaMetronomo)
         case "settings": webView?.evaluateJavaScript(KommaJS.irParaAjustes)
+        case "choice": webView?.evaluateJavaScript(KommaJS.irParaInicio)
         default: webView?.evaluateJavaScript(KommaJS.irParaAfinador)
         }
     }
@@ -357,6 +460,7 @@ final class KommaBridge: ObservableObject {
     func irParaAfinador() { navegar(para: "tuner") }
     func irParaMetronomo() { navegar(para: "metro") }
     func irParaAjustes() { navegar(para: "settings") }
+    func irParaInicio() { navegar(para: "choice") }
 
     // Manda a página soltar o microfone por completo (ver o item 5 do
     // cabeçalho): o app nunca pode morrer segurando a captura. Se a
@@ -699,10 +803,9 @@ struct TelaDeAbertura: View {
 // fora da TabView; a barra só comanda e reflete o modo.
 struct DockDoSistema: View {
     @ObservedObject var bridge: KommaBridge
-    @State private var selecao: String = "tuner"
-    // Item 25: última aba de modo (diapasão/metrônomo) e o freio
-    // que impede a reposição programática de comandar a página.
-    @State private var ultimaAbaDeModo: String = "tuner"
+    @State private var selecao: String = "home"
+    // Item 25: o freio que impede a reposição programática da
+    // seleção de comandar a página.
     @State private var suprimirComando: Bool = false
 
     init(bridge: KommaBridge) {
@@ -716,10 +819,21 @@ struct DockDoSistema: View {
     }
 
     var body: some View {
+        let rotuloInicio = bridge.rotuloInicio
         let rotuloAfinador = bridge.rotuloAfinador
         let rotuloMetronomo = bridge.rotuloMetronomo
         let rotuloAjustes = bridge.rotuloAjustes
         return TabView(selection: $selecao) {
+            Color.clear.allowsHitTesting(false)
+                .tabItem {
+                    // Item 28: Início — casa preenchida, 15 pt, na
+                    // família visual da engrenagem.
+                    Image(uiImage: UIImage(systemName: "house.fill",
+                                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))!
+                        .withRenderingMode(.alwaysTemplate))
+                    Text(rotuloInicio)
+                }
+                .tag("home")
             Color.clear.allowsHitTesting(false)
                 .tabItem { Label(rotuloAfinador, image: "Diapasao") }
                 .tag("tuner")
@@ -742,34 +856,33 @@ struct DockDoSistema: View {
         .onAppear {
             if bridge.modoAtual == "metro" { selecao = "metro" }
             else if bridge.modoAtual == "settings" { selecao = "settings" }
-            else { selecao = "tuner" }
+            else if bridge.modoAtual == "tuner" { selecao = "tuner" }
+            else { selecao = "home" }
         }
         .onChange(of: selecao) { _, novo in
             // Item 25: reposição programática não comanda a página.
             if suprimirComando { suprimirComando = false; return }
-            if novo == "tuner" || novo == "metro" { ultimaAbaDeModo = novo }
             // Só comanda a página quando a troca veio do dedo —
             // quando a seleção apenas seguiu o modo reportado pela
-            // página, o valor já é igual ao modo e nada acontece.
-            guard novo != bridge.modoAtual else { return }
+            // página, o destino já é o modo e nada acontece.
+            let destino = (novo == "home") ? "choice" : novo
+            guard destino != bridge.modoAtual else { return }
             bridge.hatica.toqueForte()
             if novo == "metro" { bridge.irParaMetronomo() }
             else if novo == "settings" { bridge.irParaAjustes() }
+            else if novo == "home" { bridge.irParaInicio() }
             else { bridge.irParaAfinador() }
         }
         .onChange(of: bridge.modoAtual) { _, modo in
             if modo == "tuner" && selecao != "tuner" { selecao = "tuner" }
             if modo == "metro" && selecao != "metro" { selecao = "metro" }
             if modo == "settings" && selecao != "settings" { selecao = "settings" }
-            // Item 25: de volta à escolha com a seleção parada em
-            // Ajustes, ela repousa na última aba de modo — sem
-            // comandar a página — pro próximo toque disparar.
-            if modo == "choice" && selecao == "settings" {
+            // Item 28: na tela de escolha, a seleção repousa em
+            // Início — sem comandar a página (item 25).
+            if modo == "choice" && selecao != "home" {
                 suprimirComando = true
-                selecao = ultimaAbaDeModo
+                selecao = "home"
             }
-            // Na escolha, a seleção fica onde estava (a barra do
-            // sistema sempre tem uma aba ativa).
         }
     }
 }
@@ -913,7 +1026,9 @@ struct KommaWebView: UIViewRepresentable {
         coordinator.webViewAtual?.stopLoading()
         coordinator.webViewNova?.stopLoading()
         coordinator.webViewAtual?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+        coordinator.webViewAtual?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaEventos")
         coordinator.webViewNova?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+        coordinator.webViewNova?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaEventos")
     }
 
     func makeCoordinator() -> Coordinator {
@@ -945,6 +1060,7 @@ struct KommaWebView: UIViewRepresentable {
                                       forMainFrameOnly: false)
             config.userContentController.addUserScript(script)
             config.userContentController.add(bridge.hatica, name: "kommaHaptics")
+            config.userContentController.add(bridge.eventos, name: "kommaEventos")
 
             let webView = WKWebView(frame: .zero, configuration: config)
             webView.uiDelegate = self
@@ -992,6 +1108,7 @@ struct KommaWebView: UIViewRepresentable {
             }, completion: { _ in
                 antiga?.stopLoading()
                 antiga?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+                antiga?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaEventos")
                 antiga?.removeFromSuperview()
             })
         }
@@ -1001,6 +1118,7 @@ struct KommaWebView: UIViewRepresentable {
             trocaTimer = nil
             webViewNova?.stopLoading()
             webViewNova?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaHaptics")
+            webViewNova?.configuration.userContentController.removeScriptMessageHandler(forName: "kommaEventos")
             webViewNova?.removeFromSuperview()
             webViewNova = nil
         }
