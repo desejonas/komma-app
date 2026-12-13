@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v23).
+// KommaTest — casca nativa do Komma (v24).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -143,6 +143,18 @@ import CoreHaptics
 //      rótulos do dock agora seguem o idioma da página (v77): a
 //      casca lê window.__kommaDockLabels a cada segundo e troca
 //      "Diapasão/Metrônomo" pela língua ativa do Komma.
+//  20. Dock = a barra de abas do sistema (v24, pedido do Jonas —
+//      "o mesmo funcionamento do dock do Muse, e estilo"): a barra
+//      artesanal (BarraDeVidro, guardada no arquivo como reserva)
+//      sai de cena e entra uma TabView de verdade do iOS 26 — a
+//      mesma peça do Muse e do Apple Music: lente, refração,
+//      arrasto e toque são do sistema. As abas comandam a página
+//      pelos mesmos caminhos da ponte (irParaAfinador/
+//      irParaMetronomo) e a seleção segue o modo que a página
+//      reporta; na tela de escolha, fica a última aba (a barra do
+//      sistema sempre tem uma ativa). Rótulos = os do idioma da
+//      página (item 19). A geometria é a da Apple — os botões
+//      "gordinhos" alinhados aos cartões (v15) se aposentam.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -437,9 +449,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 KommaWebView(bridge: bridge, geracao: bridge.geracaoWebView)
                     .ignoresSafeArea(edges: .top)
-                BarraDeVidro(modo: bridge.modoAtual,
-                             afinador: { bridge.hatica.toqueForte(); bridge.irParaAfinador() },
-                             metronomo: { bridge.hatica.toqueForte(); bridge.irParaMetronomo() })
+                DockDoSistema(bridge: bridge)
                     .padding(.bottom, 6)
             }
             if splashVisivel {
@@ -569,6 +579,45 @@ struct TelaDeAbertura: View {
 // A barrinha de Liquid Glass: UMA barra só, estilo Apple Music —
 // a lente de vidro SEGUE O DEDO, estica no meio do caminho e
 // encaixa com mola na opção escolhida (itens 14 e 15 do cabeçalho).
+// Item 20 (v24): o dock com a barra de abas do sistema (TabView do
+// iOS 26) — a mesma peça do dock do Muse. O conteúdo das abas é
+// transparente e sem toque: quem ocupa a tela é a página, que mora
+// fora da TabView; a barra só comanda e reflete o modo.
+struct DockDoSistema: View {
+    @ObservedObject var bridge: KommaBridge
+    @State private var selecao: String = "tuner"
+
+    var body: some View {
+        TabView(selection: $selecao) {
+            Tab(bridge.rotuloAfinador, systemImage: "tuningfork", value: "tuner") {
+                Color.clear.allowsHitTesting(false)
+            }
+            Tab(bridge.rotuloMetronomo, systemImage: "metronome", value: "metro") {
+                Color.clear.allowsHitTesting(false)
+            }
+        }
+        .frame(height: 84)
+        .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
+        .onAppear {
+            selecao = (bridge.modoAtual == "metro") ? "metro" : "tuner"
+        }
+        .onChange(of: selecao) { _, novo in
+            // Só comanda a página quando a troca veio do dedo —
+            // quando a seleção apenas seguiu o modo reportado pela
+            // página, o valor já é igual ao modo e nada acontece.
+            guard novo != bridge.modoAtual else { return }
+            bridge.hatica.toqueForte()
+            if novo == "metro" { bridge.irParaMetronomo() } else { bridge.irParaAfinador() }
+        }
+        .onChange(of: bridge.modoAtual) { _, modo in
+            if modo == "tuner" && selecao != "tuner" { selecao = "tuner" }
+            if modo == "metro" && selecao != "metro" { selecao = "metro" }
+            // Na escolha, a seleção fica onde estava (a barra do
+            // sistema sempre tem uma aba ativa).
+        }
+    }
+}
+
 struct BarraDeVidro: View {
     let modo: String
     let afinador: () -> Void
