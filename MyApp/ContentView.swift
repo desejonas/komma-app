@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v28).
+// KommaTest — casca nativa do Komma (v29).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -187,6 +187,15 @@ import CoreHaptics
 //      glifos do Komma; a aba de Ajustes passa a usar o símbolo
 //      com configuração de 18 pt como imagem template, na mesma
 //      proporção visual do diapasão e do metrônomo.
+//  25. Armadilha da aba já selecionada (v29): depois de voltar
+//      dos Ajustes para a tela de escolha pelo "k" da página, a
+//      seleção do dock continuava em "settings" — tocar de novo
+//      em Ajustes não mudava a seleção, o SwiftUI não disparava
+//      comando nenhum e a aba parecia morta. Agora, quando o
+//      modo reportado vira "choice" com a seleção em "settings",
+//      a seleção volta (sem comandar a página) para a última aba
+//      de modo (diapasão ou metrônomo), e o toque seguinte em
+//      Ajustes volta a disparar.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -650,6 +659,10 @@ struct TelaDeAbertura: View {
 struct DockDoSistema: View {
     @ObservedObject var bridge: KommaBridge
     @State private var selecao: String = "tuner"
+    // Item 25: última aba de modo (diapasão/metrônomo) e o freio
+    // que impede a reposição programática de comandar a página.
+    @State private var ultimaAbaDeModo: String = "tuner"
+    @State private var suprimirComando: Bool = false
 
     init(bridge: KommaBridge) {
         self.bridge = bridge
@@ -690,6 +703,9 @@ struct DockDoSistema: View {
             else { selecao = "tuner" }
         }
         .onChange(of: selecao) { _, novo in
+            // Item 25: reposição programática não comanda a página.
+            if suprimirComando { suprimirComando = false; return }
+            if novo == "tuner" || novo == "metro" { ultimaAbaDeModo = novo }
             // Só comanda a página quando a troca veio do dedo —
             // quando a seleção apenas seguiu o modo reportado pela
             // página, o valor já é igual ao modo e nada acontece.
@@ -703,6 +719,13 @@ struct DockDoSistema: View {
             if modo == "tuner" && selecao != "tuner" { selecao = "tuner" }
             if modo == "metro" && selecao != "metro" { selecao = "metro" }
             if modo == "settings" && selecao != "settings" { selecao = "settings" }
+            // Item 25: de volta à escolha com a seleção parada em
+            // Ajustes, ela repousa na última aba de modo — sem
+            // comandar a página — pro próximo toque disparar.
+            if modo == "choice" && selecao == "settings" {
+                suprimirComando = true
+                selecao = ultimaAbaDeModo
+            }
             // Na escolha, a seleção fica onde estava (a barra do
             // sistema sempre tem uma aba ativa).
         }
