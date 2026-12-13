@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v24).
+// KommaTest — casca nativa do Komma (v25).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -155,6 +155,12 @@ import CoreHaptics
 //      sistema sempre tem uma ativa). Rótulos = os do idioma da
 //      página (item 19). A geometria é a da Apple — os botões
 //      "gordinhos" alinhados aos cartões (v15) se aposentam.
+//  21. Correção de compilação da v24 (v25): a build do Jonas
+//      (12/12 21:47) falhou com "Cannot find 'bridge' in scope" nos
+//      rótulos lidos dentro do construtor novo `Tab` da TabView.
+//      A v25 lê os rótulos em constantes locais antes da TabView e
+//      usa a API clássica e consagrada (.tabItem + .tag), que no
+//      iOS 26 renderiza a mesma barra de vidro do sistema.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -588,13 +594,15 @@ struct DockDoSistema: View {
     @State private var selecao: String = "tuner"
 
     var body: some View {
-        TabView(selection: $selecao) {
-            Tab(bridge.rotuloAfinador, systemImage: "tuningfork", value: "tuner") {
-                Color.clear.allowsHitTesting(false)
-            }
-            Tab(bridge.rotuloMetronomo, systemImage: "metronome", value: "metro") {
-                Color.clear.allowsHitTesting(false)
-            }
+        let rotuloAfinador = bridge.rotuloAfinador
+        let rotuloMetronomo = bridge.rotuloMetronomo
+        return TabView(selection: $selecao) {
+            Color.clear.allowsHitTesting(false)
+                .tabItem { Label(rotuloAfinador, systemImage: "tuningfork") }
+                .tag("tuner")
+            Color.clear.allowsHitTesting(false)
+                .tabItem { Label(rotuloMetronomo, systemImage: "metronome") }
+                .tag("metro")
         }
         .frame(height: 84)
         .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
