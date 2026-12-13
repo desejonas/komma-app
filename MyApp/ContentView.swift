@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v37).
+// KommaTest — casca nativa do Komma (v38).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -277,6 +277,17 @@ import CoreHaptics
 //      em Início na tela de escolha, reposição programática não
 //      comanda a página e os comandos são as intenções da ponte
 //      (item 26), que reenviam até a página confirmar o modo.
+//  35. O DOCK DEIXA DE BRIGAR COM O DEDO (v38, Jonas: "os
+//      cliques não vão pra página certa, arrastar falha, troca
+//      de página emperrando"): na v37, quando a SELEÇÃO apenas
+//      seguia o modo reportado pela página (afinador, metrônomo
+//      e ajustes), ela comandava a página de volta — só a
+//      reposição da escolha levava o freio (suprimirComando).
+//      O comando fantasma criava uma intenção pendente que
+//      atropelava o toque seguinte. Na v38, TODA reposição
+//      programática leva o freio: a seleção só reflete; quem
+//      comanda é só o dedo. E a intenção pendente (item 26)
+//      ganha validade de 2,5s: venceu, expira sem reenviar.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -437,11 +448,19 @@ final class KommaBridge: ObservableObject {
         if let destino = destinoPendente {
             if destino == modo {
                 destinoPendente = nil
+                destinoPendenteEm = nil
+            } else if let desde = destinoPendenteEm, Date().timeIntervalSince(desde) > 2.5 {
+                // Item 35 (v38): intenção vencida expira sem
+                // reenviar — uma intenção velha não pode mais
+                // atropelar o toque seguinte do Jonas.
+                destinoPendente = nil
+                destinoPendenteEm = nil
             } else if tentativasDestino < 6 {
                 tentativasDestino += 1
                 executarNavegacao(para: destino)
             } else {
                 destinoPendente = nil
+                destinoPendenteEm = nil
             }
         }
     }
@@ -491,6 +510,8 @@ final class KommaBridge: ObservableObject {
     // Item 26: intenção de navegação do dock, reenviada até valer.
     private var destinoPendente: String? = nil
     private var tentativasDestino: Int = 0
+    // Item 35 (v38): carimbo da intenção — ela vale por 2,5s.
+    private var destinoPendenteEm: Date? = nil
 
     private func executarNavegacao(para destino: String) {
         switch destino {
@@ -504,6 +525,7 @@ final class KommaBridge: ObservableObject {
     private func navegar(para destino: String) {
         destinoPendente = destino
         tentativasDestino = 0
+        destinoPendenteEm = Date()
         executarNavegacao(para: destino)
     }
 
@@ -897,10 +919,12 @@ struct DockDoSistema: View {
         .frame(height: 84)
         .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
         .onAppear {
-            if bridge.modoAtual == "metro" { selecao = "metro" }
-            else if bridge.modoAtual == "settings" { selecao = "settings" }
-            else if bridge.modoAtual == "tuner" { selecao = "tuner" }
-            else { selecao = "home" }
+            // Item 35 (v38): a reposição daqui é programática —
+            // reflete o modo, nunca comanda a página.
+            let alvo = bridge.modoAtual == "metro" ? "metro"
+                : bridge.modoAtual == "settings" ? "settings"
+                : bridge.modoAtual == "tuner" ? "tuner" : "home"
+            if selecao != alvo { suprimirComando = true; selecao = alvo }
         }
         .onChange(of: selecao) { _, novo in
             // Reposição programática não comanda a página.
@@ -917,9 +941,15 @@ struct DockDoSistema: View {
             else { bridge.irParaAfinador() }
         }
         .onChange(of: bridge.modoAtual) { _, modo in
-            if modo == "tuner" && selecao != "tuner" { selecao = "tuner" }
-            if modo == "metro" && selecao != "metro" { selecao = "metro" }
-            if modo == "settings" && selecao != "settings" { selecao = "settings" }
+            // Item 35 (v38): TODA reposição que segue o modo é
+            // programática e leva o freio — antes só a da escolha
+            // levava, e as outras (afinador, metrônomo, ajustes)
+            // disparavam um comando fantasma que brigava com o
+            // toque seguinte: era o "clique vai pra página
+            // errada" e a troca emperrada.
+            if modo == "tuner" && selecao != "tuner" { suprimirComando = true; selecao = "tuner" }
+            if modo == "metro" && selecao != "metro" { suprimirComando = true; selecao = "metro" }
+            if modo == "settings" && selecao != "settings" { suprimirComando = true; selecao = "settings" }
             // Na tela de escolha, a seleção repousa em Início —
             // sem comandar a página.
             if modo == "choice" && selecao != "home" {
