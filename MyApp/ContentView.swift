@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v34).
+// KommaTest — casca nativa do Komma (v35).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -253,6 +253,15 @@ import CoreHaptics
 //      tinta da cor do glifo (branco 16% no escuro, tinta 10% no
 //      claro) + vidro regular (sem o interativo) + sombra suave
 //      projetada. Posição, esticada e arrasto idênticos.
+//  32. A LENTE OFICIAL, do jeito certo (v35, Jonas): ele quer a
+//      lupa de Liquid Glass refratando de verdade. Na v22 ela foi
+//      tentada como overlay DENTRO do vidro da barra e saiu uma
+//      cápsula escura e opaca que matou o arrasto. Agora a lente
+//      é uma camada ACIMA da barra, FORA do recipiente de vidro
+//      dela: cápsula de vidro regular interativo sobre
+//      preenchimento transparente, com allowsHitTesting(false) —
+//      o toque atravessa e o arrasto/toques seguem na barra. A
+//      tinta da v34 sai: quem desenha a lente é a refração.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -873,20 +882,6 @@ struct BarraDeVidro: View {
                 botao(imagem: "Ajustes", rotulo: bridge.rotuloAjustes, indice: 3)
             }
             .padding(4)
-            .background {
-                GeometryReader { geo in
-                    let larg = (geo.size.width - 8) / 4
-                    let largLente = larg * (1 + 0.22 * estica)
-                    Capsule()
-                        .fill(corDoGlifo.opacity(colorScheme == .dark ? 0.16 : 0.10))
-                        .frame(width: largLente, height: geo.size.height - 8)
-                        .glassEffect(.regular, in: .capsule)
-                        .shadow(color: .black.opacity(colorScheme == .dark ? 0.35 : 0.12), radius: 6, y: 2)
-                        .offset(x: 4 + progresso * larg - (largLente - larg) / 2, y: 4)
-                        .onAppear { larguraOpcao = larg }
-                        .onChange(of: geo.size.width) { _, _ in larguraOpcao = larg }
-                }
-            }
             .glassEffect(.regular, in: .capsule)
             .contentShape(Rectangle())
             .gesture(
@@ -906,6 +901,25 @@ struct BarraDeVidro: View {
                         irPara(Int(destino))
                     }
             )
+        }
+        .background {
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear { larguraOpcao = (geo.size.width - 8) / 4 }
+                    .onChange(of: geo.size.width) { _, nova in larguraOpcao = (nova - 8) / 4 }
+            }
+        }
+        .overlay(alignment: .leading) {
+            // A lente oficial (item 32): vidro de verdade ACIMA da
+            // barra, refratando os glifos que passam por baixo dela.
+            // Não recebe toque: o arrasto e os toques são da barra.
+            let largLente = larguraOpcao * (1 + 0.22 * estica)
+            Capsule()
+                .fill(.clear)
+                .frame(width: largLente, height: 47)
+                .glassEffect(.regular.interactive(), in: .capsule)
+                .offset(x: 4 + progresso * larguraOpcao - (largLente - larguraOpcao) / 2)
+                .allowsHitTesting(false)
         }
         .padding(.horizontal, 16)
         .onAppear { progresso = alvo }
