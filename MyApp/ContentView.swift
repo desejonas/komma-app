@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v21).
+// KommaTest — casca nativa do Komma (v22).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -119,6 +119,18 @@ import CoreHaptics
 //      (overrideOutputAudioPort): com playAndRecord o iOS pode
 //      entregar os tons da página pela rota de ligação, mais baixa
 //      que a de mídia do site — a força bruta garante o alto-falante.
+//  18. Lente que refrata de verdade (v22, pedido do Jonas — ele
+//      mostrou a barra do Apple Music, com a lente distorcendo os
+//      ícones ao passar por cima): a refração do Liquid Glass só
+//      aparece quando o vidro passa SOBRE conteúdo. A lente do dock
+//      ia ATRÁS da opção ativa, sobre o fundo chapado da barra —
+//      vidro sem nada pra refratar. Agora a lente viaja POR CIMA do
+//      conteúdo da barra (ícones e textos embaixo dela), com o vidro
+//      no modo interativo, leve inchaço e sombra ao arrastar — a
+//      "lupa" levanta da barra. Sem hit testing nela: os toques a
+//      atravessam e chegam aos botões e ao gesto de arrasto. O
+//      material é o Liquid Glass público do iOS 26 — não é recurso
+//      exclusivo dos apps da Apple; o que faltava era a camada.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -555,7 +567,13 @@ struct BarraDeVidro: View {
                 botao(titulo: "Metrônomo", simbolo: "metronome", indice: 1, acao: metronomo)
             }
             .padding(4)
-            .background {
+            .overlay {
+                // Item 18 (v22): a lente saiu do FUNDO da barra e
+                // agora viaja POR CIMA do conteúdo (ícones e textos
+                // embaixo dela) — é essa camada que faz o vidro
+                // refratar o que está sob ele, como no Apple Music.
+                // Sem hit testing: os toques a atravessam e chegam
+                // aos botões e ao gesto de arrasto da barra.
                 GeometryReader { geo in
                     let larg = (geo.size.width - 8) / 2
                     let largLente = larg * (1 + 0.22 * estica)
@@ -563,7 +581,10 @@ struct BarraDeVidro: View {
                         .fill(.clear)
                         .frame(width: largLente, height: geo.size.height - 8)
                         .glassEffect(.regular.interactive(), in: .capsule)
+                        .shadow(color: .black.opacity(arrastando ? 0.28 : 0.12), radius: arrastando ? 12 : 6, y: 3)
+                        .scaleEffect(arrastando ? 1.04 : 1.0)
                         .offset(x: 4 + progresso * larg - (largLente - larg) / 2, y: 4)
+                        .allowsHitTesting(false)
                         .onAppear { larguraOpcao = larg }
                         .onChange(of: geo.size.width) { _, _ in larguraOpcao = larg }
                 }
