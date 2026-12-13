@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v27).
+// KommaTest — casca nativa do Komma (v28).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -182,6 +182,11 @@ import CoreHaptics
 //      (d) O tema manual da página (__kommaThemeChoice) vira
 //      preferredColorScheme do app inteiro — dock, abertura e
 //      fundos acompanham a escolha dos Ajustes.
+//  24. A engrenagem do dock menor (v28, pedido do Jonas): o SF
+//      Symbol gearshape renderiza maior e mais pesado que os
+//      glifos do Komma; a aba de Ajustes passa a usar o símbolo
+//      com configuração de 18 pt como imagem template, na mesma
+//      proporção visual do diapasão e do metrônomo.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -668,7 +673,13 @@ struct DockDoSistema: View {
                 .tabItem { Label(rotuloMetronomo, image: "Metronomo") }
                 .tag("metro")
             Color.clear.allowsHitTesting(false)
-                .tabItem { Label(rotuloAjustes, systemImage: "gearshape") }
+                .tabItem {
+                    // Item 24: engrenagem menor, na proporção dos glifos.
+                    Image(uiImage: UIImage(systemName: "gearshape",
+                                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .regular))!
+                        .withRenderingMode(.alwaysTemplate))
+                    Text(rotuloAjustes)
+                }
                 .tag("settings")
         }
         .frame(height: 84)
