@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v36).
+// KommaTest — casca nativa do Komma (v37).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -267,6 +267,16 @@ import CoreHaptics
 //      (#181818 no escuro, branco no claro) com sombra suave. O
 //      único vidro do dock é a lente, que refrata sobre a barra
 //      fosca e amplia o glifo selecionado.
+//  34. O DOCK OFICIAL DE VOLTA (v37, Jonas, em caixa alta): "o
+//      dock oficial do kit Apple, vidro refratando, como tava
+//      antes". A BarraDeVidro artesanal (v33–v36) sai de cena e
+//      quem comanda é de novo a barra de abas do sistema
+//      (DockDoSistema, a peça da v24–v32), com os quatro glifos
+//      do Komma e SÓ os símbolos nas abas (o nome vive na
+//      acessibilidade). A seleção usa a lógica da v31: repousa
+//      em Início na tela de escolha, reposição programática não
+//      comanda a página e os comandos são as intenções da ponte
+//      (item 26), que reenviam até a página confirmar o modo.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -705,7 +715,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 KommaWebView(bridge: bridge, geracao: bridge.geracaoWebView)
                     .ignoresSafeArea(edges: .top)
-                BarraDeVidro(bridge: bridge)
+                DockDoSistema(bridge: bridge)
                     .padding(.bottom, 6)
             }
             if splashVisivel {
@@ -841,6 +851,85 @@ struct TelaDeAbertura: View {
 // iOS 26) — a mesma peça do dock do Muse. O conteúdo das abas é
 // transparente e sem toque: quem ocupa a tela é a página, que mora
 // fora da TabView; a barra só comanda e reflete o modo.
+// O dock OFICIAL do sistema (restaurado na v37, item 34): a barra
+// de abas do iOS 26 (TabView) — a mesma peça do Muse e do Apple
+// Music, com a lente de vidro oficial refratando. O conteúdo das
+// abas é transparente e sem toque: quem ocupa a tela é a página,
+// que mora fora da TabView; a barra só comanda e reflete o modo.
+// Sem nomes nas abas: só os glifos do Komma, com o nome na
+// acessibilidade. Lógica de seleção = a da v31.
+struct DockDoSistema: View {
+    @ObservedObject var bridge: KommaBridge
+    @State private var selecao: String = "home"
+    // O freio que impede a reposição programática da seleção de
+    // comandar a página (item 25).
+    @State private var suprimirComando: Bool = false
+
+    init(bridge: KommaBridge) {
+        self.bridge = bridge
+        // A área da barra fica transparente — quem pinta o fundo é
+        // a cor da página (some a faixa branca do claro).
+        let aparencia = UITabBarAppearance()
+        aparencia.configureWithTransparentBackground()
+        UITabBar.appearance().standardAppearance = aparencia
+        UITabBar.appearance().scrollEdgeAppearance = aparencia
+    }
+
+    var body: some View {
+        let rotuloInicio = bridge.rotuloInicio
+        let rotuloAfinador = bridge.rotuloAfinador
+        let rotuloMetronomo = bridge.rotuloMetronomo
+        let rotuloAjustes = bridge.rotuloAjustes
+        return TabView(selection: $selecao) {
+            Color.clear.allowsHitTesting(false)
+                .tabItem { Image("Inicio").accessibilityLabel(rotuloInicio) }
+                .tag("home")
+            Color.clear.allowsHitTesting(false)
+                .tabItem { Image("Diapasao").accessibilityLabel(rotuloAfinador) }
+                .tag("tuner")
+            Color.clear.allowsHitTesting(false)
+                .tabItem { Image("Metronomo").accessibilityLabel(rotuloMetronomo) }
+                .tag("metro")
+            Color.clear.allowsHitTesting(false)
+                .tabItem { Image("Ajustes").accessibilityLabel(rotuloAjustes) }
+                .tag("settings")
+        }
+        .frame(height: 84)
+        .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
+        .onAppear {
+            if bridge.modoAtual == "metro" { selecao = "metro" }
+            else if bridge.modoAtual == "settings" { selecao = "settings" }
+            else if bridge.modoAtual == "tuner" { selecao = "tuner" }
+            else { selecao = "home" }
+        }
+        .onChange(of: selecao) { _, novo in
+            // Reposição programática não comanda a página.
+            if suprimirComando { suprimirComando = false; return }
+            // Só comanda quando a troca veio do dedo: quando a
+            // seleção apenas seguiu o modo da página, o destino já
+            // é o modo e nada acontece.
+            let destino = (novo == "home") ? "choice" : novo
+            guard destino != bridge.modoAtual else { return }
+            bridge.hatica.toqueForte()
+            if novo == "metro" { bridge.irParaMetronomo() }
+            else if novo == "settings" { bridge.irParaAjustes() }
+            else if novo == "home" { bridge.irParaInicio() }
+            else { bridge.irParaAfinador() }
+        }
+        .onChange(of: bridge.modoAtual) { _, modo in
+            if modo == "tuner" && selecao != "tuner" { selecao = "tuner" }
+            if modo == "metro" && selecao != "metro" { selecao = "metro" }
+            if modo == "settings" && selecao != "settings" { selecao = "settings" }
+            // Na tela de escolha, a seleção repousa em Início —
+            // sem comandar a página.
+            if modo == "choice" && selecao != "home" {
+                suprimirComando = true
+                selecao = "home"
+            }
+        }
+    }
+}
+
 struct BarraDeVidro: View {
     let bridge: KommaBridge
     @Environment(\.colorScheme) private var colorScheme
