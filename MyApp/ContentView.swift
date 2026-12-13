@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v26).
+// KommaTest — casca nativa do Komma (v27).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -168,11 +168,36 @@ import CoreHaptics
 //      v24) e a v25 mirou o lugar errado. Agora a BarraDeVidro
 //      (reserva) tem os rótulos como propriedades próprias, com
 //      "Diapasão"/"Metrônomo" de padrão.
+//  23. Dock completo (v27): (a) terceira aba, Ajustes (engrenagem),
+//      que abre a página de Ajustes da página (v86) por
+//      __kommaOpenSettings; o modo "settings" entra na detecção
+//      (a página o reporta por __kommaGetMode) e nos rótulos
+//      (__kommaDockLabels.settings). (b) Os ícones de Diapasão e
+//      Metrônomo do dock são os GLIFOS DO KOMMA (os mesmos dos
+//      cartões da página), como imagens template (Diapasao/
+//      Metronomo.imageset) — nada de SF Symbols nessas duas abas.
+//      (c) A faixa branca sob o dock no modo claro some: a
+//      aparência da barra fica transparente e quem pinta o fundo
+//      é a cor da página (#eef1f6 no claro, preto no escuro).
+//      (d) O tema manual da página (__kommaThemeChoice) vira
+//      preferredColorScheme do app inteiro — dock, abertura e
+//      fundos acompanham a escolha dos Ajustes.
 
 private enum KommaJS {
     static let detectarModo = """
-    (function(){ function vis(id){ var el=document.getElementById(id); if(!el) return false; var s=window.getComputedStyle(el); return s.display!=='none' && s.visibility!=='hidden'; }
+    (function(){ if (window.__kommaGetMode) { var m = window.__kommaGetMode(); if (m) return m; }
+    function vis(id){ var el=document.getElementById(id); if(!el) return false; var s=window.getComputedStyle(el); return s.display!=='none' && s.visibility!=='hidden'; }
     if (vis('metroScreen')) return 'metro'; if (vis('waitTunerBtn')) return 'choice'; return 'tuner'; })();
+    """
+
+    // Item 23: abre a página de Ajustes da página (v86).
+    static let irParaAjustes = """
+    (function(){ if (window.__kommaOpenSettings) window.__kommaOpenSettings(); })();
+    """
+
+    // Item 23: o tema manual escolhido nos Ajustes da página.
+    static let temaEscolha = """
+    (function(){ return window.__kommaThemeChoice || ''; })();
     """
 
     static let irParaAfinador = """
@@ -206,6 +231,15 @@ final class KommaBridge: ObservableObject {
     @Published var modoAtual: String = "choice"
     @Published var rotuloAfinador: String = "Diapasão"
     @Published var rotuloMetronomo: String = "Metrônomo"
+    @Published var rotuloAjustes: String = "Ajustes"
+    // Item 23: tema manual da página ("", "light" ou "dark").
+    @Published var temaEscolha: String = ""
+
+    var esquemaDeCor: ColorScheme? {
+        if temaEscolha == "dark" { return .dark }
+        if temaEscolha == "light" { return .light }
+        return nil
+    }
     @Published var paginaCarregada = false
     @Published var geracaoWebView = 0
     var precisaRecriarWebView = false
@@ -251,6 +285,15 @@ final class KommaBridge: ObservableObject {
                     guard let self else { return }
                     if self.rotuloAfinador != a { self.rotuloAfinador = a }
                     if self.rotuloMetronomo != m { self.rotuloMetronomo = m }
+                    if let s = obj["settings"], self.rotuloAjustes != s { self.rotuloAjustes = s }
+                }
+            }
+            // Item 23: o tema manual dos Ajustes comanda o app.
+            webView.evaluateJavaScript(KommaJS.temaEscolha) { [weak self] resultado, _ in
+                guard let tema = resultado as? String else { return }
+                DispatchQueue.main.async {
+                    guard let self else { return }
+                    if self.temaEscolha != tema { self.temaEscolha = tema }
                 }
             }
         }
@@ -258,6 +301,7 @@ final class KommaBridge: ObservableObject {
 
     func irParaAfinador() { webView?.evaluateJavaScript(KommaJS.irParaAfinador) }
     func irParaMetronomo() { webView?.evaluateJavaScript(KommaJS.irParaMetronomo) }
+    func irParaAjustes() { webView?.evaluateJavaScript(KommaJS.irParaAjustes) }
 
     // Manda a página soltar o microfone por completo (ver o item 5 do
     // cabeçalho): o app nunca pode morrer segurando a captura. Se a
@@ -471,6 +515,8 @@ struct ContentView: View {
                     .zIndex(1)
             }
         }
+        // Item 23: o tema manual dos Ajustes vale pro app inteiro.
+        .preferredColorScheme(bridge.esquemaDeCor)
         .onAppear {
             configurarSessaoDeAudio()
             bridge.comecarAObservar()
@@ -600,21 +646,37 @@ struct DockDoSistema: View {
     @ObservedObject var bridge: KommaBridge
     @State private var selecao: String = "tuner"
 
+    init(bridge: KommaBridge) {
+        self.bridge = bridge
+        // Item 23: a área da barra fica transparente — quem pinta o
+        // fundo é a cor da página (some a faixa branca do claro).
+        let aparencia = UITabBarAppearance()
+        aparencia.configureWithTransparentBackground()
+        UITabBar.appearance().standardAppearance = aparencia
+        UITabBar.appearance().scrollEdgeAppearance = aparencia
+    }
+
     var body: some View {
         let rotuloAfinador = bridge.rotuloAfinador
         let rotuloMetronomo = bridge.rotuloMetronomo
+        let rotuloAjustes = bridge.rotuloAjustes
         return TabView(selection: $selecao) {
             Color.clear.allowsHitTesting(false)
-                .tabItem { Label(rotuloAfinador, systemImage: "tuningfork") }
+                .tabItem { Label(rotuloAfinador, image: "Diapasao") }
                 .tag("tuner")
             Color.clear.allowsHitTesting(false)
-                .tabItem { Label(rotuloMetronomo, systemImage: "metronome") }
+                .tabItem { Label(rotuloMetronomo, image: "Metronomo") }
                 .tag("metro")
+            Color.clear.allowsHitTesting(false)
+                .tabItem { Label(rotuloAjustes, systemImage: "gearshape") }
+                .tag("settings")
         }
         .frame(height: 84)
         .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
         .onAppear {
-            selecao = (bridge.modoAtual == "metro") ? "metro" : "tuner"
+            if bridge.modoAtual == "metro" { selecao = "metro" }
+            else if bridge.modoAtual == "settings" { selecao = "settings" }
+            else { selecao = "tuner" }
         }
         .onChange(of: selecao) { _, novo in
             // Só comanda a página quando a troca veio do dedo —
@@ -622,11 +684,14 @@ struct DockDoSistema: View {
             // página, o valor já é igual ao modo e nada acontece.
             guard novo != bridge.modoAtual else { return }
             bridge.hatica.toqueForte()
-            if novo == "metro" { bridge.irParaMetronomo() } else { bridge.irParaAfinador() }
+            if novo == "metro" { bridge.irParaMetronomo() }
+            else if novo == "settings" { bridge.irParaAjustes() }
+            else { bridge.irParaAfinador() }
         }
         .onChange(of: bridge.modoAtual) { _, modo in
             if modo == "tuner" && selecao != "tuner" { selecao = "tuner" }
             if modo == "metro" && selecao != "metro" { selecao = "metro" }
+            if modo == "settings" && selecao != "settings" { selecao = "settings" }
             // Na escolha, a seleção fica onde estava (a barra do
             // sistema sempre tem uma aba ativa).
         }
