@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v35).
+// KommaTest — casca nativa do Komma (v36).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -262,6 +262,11 @@ import CoreHaptics
 //      preenchimento transparente, com allowsHitTesting(false) —
 //      o toque atravessa e o arrasto/toques seguem na barra. A
 //      tinta da v34 sai: quem desenha a lente é a refração.
+//  33. A BARRA fica fosca e opaca (v36, Jonas): sem o vidro e sem
+//      brilho — fundo sólido na cor dos cartões da página
+//      (#181818 no escuro, branco no claro) com sombra suave. O
+//      único vidro do dock é a lente, que refrata sobre a barra
+//      fosca e amplia o glifo selecionado.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -882,7 +887,13 @@ struct BarraDeVidro: View {
                 botao(imagem: "Ajustes", rotulo: bridge.rotuloAjustes, indice: 3)
             }
             .padding(4)
-            .glassEffect(.regular, in: .capsule)
+            .background {
+                // Barra fosca e opaca (item 33): a cor dos cartões
+                // da página, sem vidro e sem brilho.
+                Capsule()
+                    .fill(colorScheme == .dark ? Color(red: 0.094, green: 0.094, blue: 0.094) : .white)
+                    .shadow(color: .black.opacity(colorScheme == .dark ? 0.45 : 0.15), radius: 10, y: 3)
+            }
             .contentShape(Rectangle())
             .gesture(
                 DragGesture(minimumDistance: 8, coordinateSpace: .local)
