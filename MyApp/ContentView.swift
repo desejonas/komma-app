@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v25).
+// KommaTest — casca nativa do Komma (v26).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -161,6 +161,13 @@ import CoreHaptics
 //      A v25 lê os rótulos em constantes locais antes da TabView e
 //      usa a API clássica e consagrada (.tabItem + .tag), que no
 //      iOS 26 renderiza a mesma barra de vidro do sistema.
+//  22. A causa REAL dos erros (v26): na v23, os rótulos do dock
+//      foram ligados como `bridge.rotulo...` dentro da BarraDeVidro
+//      — que NÃO tem ponte; os dois erros eram essas duas linhas. A
+//      v23 nunca foi compilada (o Run seguinte do Jonas já era a
+//      v24) e a v25 mirou o lugar errado. Agora a BarraDeVidro
+//      (reserva) tem os rótulos como propriedades próprias, com
+//      "Diapasão"/"Metrônomo" de padrão.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -630,6 +637,8 @@ struct BarraDeVidro: View {
     let modo: String
     let afinador: () -> Void
     let metronomo: () -> Void
+    var rotuloAfinador: String = "Diapasão"
+    var rotuloMetronomo: String = "Metrônomo"
     @Environment(\.colorScheme) private var colorScheme
 
     // Posição contínua da lente: 0 = Diapasão, 1 = Metrônomo.
@@ -651,8 +660,8 @@ struct BarraDeVidro: View {
     var body: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 0) {
-                botao(titulo: bridge.rotuloAfinador, simbolo: "tuningfork", indice: 0, acao: afinador)
-                botao(titulo: bridge.rotuloMetronomo, simbolo: "metronome", indice: 1, acao: metronomo)
+                botao(titulo: rotuloAfinador, simbolo: "tuningfork", indice: 0, acao: afinador)
+                botao(titulo: rotuloMetronomo, simbolo: "metronome", indice: 1, acao: metronomo)
             }
             .padding(4)
             .background {
