@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v20).
+// KommaTest — casca nativa do Komma (v21).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -102,6 +102,23 @@ import CoreHaptics
 //      lente fica CENTRADA no dedo durante o arrasto (posição
 //      absoluta do toque dentro da barra), estica no meio do
 //      caminho e encaixa na opção mais perto ao soltar.
+//  17. Microfone na volta da tela de escolha + som no talo (v21,
+//      pedidos do Jonas): o gesto afinador → K → escolha → afinador
+//      seguia voltando com a captura muda mesmo depois de todos os
+//      reparos dentro da página (v70–v72) — a captura mantida viva
+//      pela página volta surda nessa passagem, e nenhum reparo no
+//      mesmo processo a ressuscita. Agora a casca observa as trocas
+//      de modo da página: quando ela ENTRA na tela de escolha depois
+//      de já ter aberto um modo com captura, a página é reconstruída
+//      com process pool novo POR BAIXO da própria tela de escolha
+//      (a troca fluida do item 10 — a tela visível é a mesma, nada
+//      pisca), de modo que o próximo toque no diapasão nasce num
+//      processo limpo, a condição do fechar e abrir que sempre
+//      funcionou. Uma reconstrução por permanência na escolha.
+//      E a sessão de áudio agora força a saída pelo alto-falante
+//      (overrideOutputAudioPort): com playAndRecord o iOS pode
+//      entregar os tons da página pela rota de ligação, mais baixa
+//      que a de mídia do site — a força bruta garante o alto-falante.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -136,6 +153,9 @@ final class KommaBridge: ObservableObject {
     @Published var paginaCarregada = false
     @Published var geracaoWebView = 0
     var precisaRecriarWebView = false
+    // Item 17: reconstrução por baixo da tela de escolha.
+    var jaAbriuModoComCaptura = false
+    var reconstrucaoNestaEscolhaFeita = false
     weak var webView: WKWebView?
     let hatica = PonteTatil()
     private var timer: Timer?
@@ -147,7 +167,21 @@ final class KommaBridge: ObservableObject {
             webView.evaluateJavaScript(KommaJS.detectarModo) { [weak self] resultado, _ in
                 if let modo = resultado as? String {
                     DispatchQueue.main.async {
-                        if self?.modoAtual != modo { self?.modoAtual = modo }
+                        guard let self else { return }
+                        if self.modoAtual != modo { self.modoAtual = modo }
+                        // Item 17: entrou num modo com captura — a
+                        // próxima ida à escolha rearma a reconstrução.
+                        if modo == "tuner" || modo == "metro" {
+                            self.jaAbriuModoComCaptura = true
+                            self.reconstrucaoNestaEscolhaFeita = false
+                        }
+                        // Item 17: chegou à escolha com captura já
+                        // usada — reconstrói a página por baixo da
+                        // própria escolha, uma vez por permanência.
+                        if modo == "choice" && self.jaAbriuModoComCaptura && !self.reconstrucaoNestaEscolhaFeita {
+                            self.reconstrucaoNestaEscolhaFeita = true
+                            self.geracaoWebView += 1
+                        }
                     }
                 }
             }
@@ -419,6 +453,9 @@ struct ContentView: View {
             let sessao = AVAudioSession.sharedInstance()
             try? sessao.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker])
             try? sessao.setActive(true)
+            // Item 17: força o alto-falante — sem isso o playAndRecord
+            // pode entregar os tons pela rota de ligação, mais baixa.
+            try? sessao.overrideOutputAudioPort(.speaker)
         }
     }
 
