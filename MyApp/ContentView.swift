@@ -5,7 +5,7 @@ import Combine
 import AVFoundation
 import CoreHaptics
 
-// KommaTest — casca nativa do Komma (v32).
+// KommaTest — casca nativa do Komma (v33).
 // Carrega o site publicado dentro de uma WKWebView do próprio app.
 // O que a moldura faz além de emoldurar:
 //  1. Ponte de feedback tátil FORTE: a página pede vibração nos momentos
@@ -232,6 +232,20 @@ import CoreHaptics
 //      vazada (estilo do ícone inicial do Instagram), desenhada
 //      como imagem template no Inicio.imageset — sai o house.fill
 //      do SF Symbols.
+//  30. O dock volta a ser a NOSSA barra de vidro (v33, Jonas):
+//      a barra de abas do sistema (v24–v32) falhou no aparelho
+//      dele na seleção e na troca de páginas — e não tem arrasto
+//      nenhum: a seleção é do componente E da página ao mesmo
+//      tempo, dois donos brigando. A BarraDeVidro volta com
+//      QUATRO paradas (Início, Diapasão, Metrônomo, Ajustes) na
+//      mecânica provada da v20: lente no fundo, centrada no dedo
+//      durante o arrasto, estica no meio do caminho, encaixa na
+//      parada mais próxima ao soltar; o modo da página move a
+//      lente quando o dedo está fora. SÓ SÍMBOLOS, sem nomes
+//      (o nome fica na acessibilidade): os quatro glifos são
+//      imagens template de mesma altura ótica (~52 px @3x) —
+//      casinha normalizada, engrenagem desenhada no Ajustes.
+//      imageset; DockDoSistema e a TabView saem do arquivo.
 
 private enum KommaJS {
     static let detectarModo = """
@@ -670,7 +684,7 @@ struct ContentView: View {
             VStack(spacing: 0) {
                 KommaWebView(bridge: bridge, geracao: bridge.geracaoWebView)
                     .ignoresSafeArea(edges: .top)
-                DockDoSistema(bridge: bridge)
+                BarraDeVidro(bridge: bridge)
                     .padding(.bottom, 6)
             }
             if splashVisivel {
@@ -806,123 +820,55 @@ struct TelaDeAbertura: View {
 // iOS 26) — a mesma peça do dock do Muse. O conteúdo das abas é
 // transparente e sem toque: quem ocupa a tela é a página, que mora
 // fora da TabView; a barra só comanda e reflete o modo.
-struct DockDoSistema: View {
-    @ObservedObject var bridge: KommaBridge
-    @State private var selecao: String = "home"
-    // Item 25: o freio que impede a reposição programática da
-    // seleção de comandar a página.
-    @State private var suprimirComando: Bool = false
-
-    init(bridge: KommaBridge) {
-        self.bridge = bridge
-        // Item 23: a área da barra fica transparente — quem pinta o
-        // fundo é a cor da página (some a faixa branca do claro).
-        let aparencia = UITabBarAppearance()
-        aparencia.configureWithTransparentBackground()
-        UITabBar.appearance().standardAppearance = aparencia
-        UITabBar.appearance().scrollEdgeAppearance = aparencia
-    }
-
-    var body: some View {
-        let rotuloInicio = bridge.rotuloInicio
-        let rotuloAfinador = bridge.rotuloAfinador
-        let rotuloMetronomo = bridge.rotuloMetronomo
-        let rotuloAjustes = bridge.rotuloAjustes
-        return TabView(selection: $selecao) {
-            Color.clear.allowsHitTesting(false)
-                .tabItem { Label(rotuloInicio, image: "Inicio") }
-                .tag("home")
-            Color.clear.allowsHitTesting(false)
-                .tabItem { Label(rotuloAfinador, image: "Diapasao") }
-                .tag("tuner")
-            Color.clear.allowsHitTesting(false)
-                .tabItem { Label(rotuloMetronomo, image: "Metronomo") }
-                .tag("metro")
-            Color.clear.allowsHitTesting(false)
-                .tabItem {
-                    // Itens 24/26: engrenagem PREENCHIDA (chapada)
-                    // e bem menor que os glifos do dock.
-                    Image(uiImage: UIImage(systemName: "gearshape.fill",
-                                           withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .regular))!
-                        .withRenderingMode(.alwaysTemplate))
-                    Text(rotuloAjustes)
-                }
-                .tag("settings")
-        }
-        .frame(height: 84)
-        .tint(Color(red: 0.09, green: 0.47, blue: 0.95))
-        .onAppear {
-            if bridge.modoAtual == "metro" { selecao = "metro" }
-            else if bridge.modoAtual == "settings" { selecao = "settings" }
-            else if bridge.modoAtual == "tuner" { selecao = "tuner" }
-            else { selecao = "home" }
-        }
-        .onChange(of: selecao) { _, novo in
-            // Item 25: reposição programática não comanda a página.
-            if suprimirComando { suprimirComando = false; return }
-            // Só comanda a página quando a troca veio do dedo —
-            // quando a seleção apenas seguiu o modo reportado pela
-            // página, o destino já é o modo e nada acontece.
-            let destino = (novo == "home") ? "choice" : novo
-            guard destino != bridge.modoAtual else { return }
-            bridge.hatica.toqueForte()
-            if novo == "metro" { bridge.irParaMetronomo() }
-            else if novo == "settings" { bridge.irParaAjustes() }
-            else if novo == "home" { bridge.irParaInicio() }
-            else { bridge.irParaAfinador() }
-        }
-        .onChange(of: bridge.modoAtual) { _, modo in
-            if modo == "tuner" && selecao != "tuner" { selecao = "tuner" }
-            if modo == "metro" && selecao != "metro" { selecao = "metro" }
-            if modo == "settings" && selecao != "settings" { selecao = "settings" }
-            // Item 28: na tela de escolha, a seleção repousa em
-            // Início — sem comandar a página (item 25).
-            if modo == "choice" && selecao != "home" {
-                suprimirComando = true
-                selecao = "home"
-            }
-        }
-    }
-}
-
 struct BarraDeVidro: View {
-    let modo: String
-    let afinador: () -> Void
-    let metronomo: () -> Void
-    var rotuloAfinador: String = "Diapasão"
-    var rotuloMetronomo: String = "Metrônomo"
+    let bridge: KommaBridge
     @Environment(\.colorScheme) private var colorScheme
 
-    // Posição contínua da lente: 0 = Diapasão, 1 = Metrônomo.
+    // Posição contínua da lente: 0 = Início, 1 = Diapasão,
+    // 2 = Metrônomo, 3 = Ajustes (item 30).
     @State private var progresso: CGFloat = 0
     @State private var arrastando = false
     @State private var larguraOpcao: CGFloat = 1
 
-    // Letra branca no escuro; no claro, tinta escura — branca sumiria
-    // no vidro claro (item 11 do cabeçalho).
-    private var corDoTexto: Color {
+    private var corDoGlifo: Color {
         colorScheme == .dark ? .white : Color(red: 0.11, green: 0.11, blue: 0.12)
     }
 
-    private var alvo: CGFloat { modo == "metro" ? 1 : 0 }
+    private var alvo: CGFloat {
+        switch bridge.modoAtual {
+        case "tuner": return 1
+        case "metro": return 2
+        case "settings": return 3
+        default: return 0
+        }
+    }
 
-    // A lente estica no meio do caminho: 0 nas pontas, 1 no centro.
-    private var estica: CGFloat { sin(.pi * min(1, max(0, progresso))) }
+    // A lente estica no meio do caminho entre duas paradas.
+    private var estica: CGFloat {
+        sin(.pi * abs(progresso - progresso.rounded()))
+    }
+
+    private func irPara(_ indice: Int) {
+        switch indice {
+        case 0: bridge.irParaInicio()
+        case 1: bridge.irParaAfinador()
+        case 2: bridge.irParaMetronomo()
+        default: bridge.irParaAjustes()
+        }
+    }
 
     var body: some View {
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 0) {
-                botao(titulo: rotuloAfinador, simbolo: "tuningfork", indice: 0, acao: afinador)
-                botao(titulo: rotuloMetronomo, simbolo: "metronome", indice: 1, acao: metronomo)
+                botao(imagem: "Inicio", rotulo: bridge.rotuloInicio, indice: 0)
+                botao(imagem: "Diapasao", rotulo: bridge.rotuloAfinador, indice: 1)
+                botao(imagem: "Metronomo", rotulo: bridge.rotuloMetronomo, indice: 2)
+                botao(imagem: "Ajustes", rotulo: bridge.rotuloAjustes, indice: 3)
             }
             .padding(4)
             .background {
-                // Item 19 (v23): a lente de volta ao FUNDO da barra,
-                // como na v20 — a tentativa de pô-la por cima (v22)
-                // quebrou o arrasto e escondeu os rótulos no
-                // aparelho do Jonas.
                 GeometryReader { geo in
-                    let larg = (geo.size.width - 8) / 2
+                    let larg = (geo.size.width - 8) / 4
                     let largLente = larg * (1 + 0.22 * estica)
                     Capsule()
                         .fill(.clear)
@@ -939,23 +885,23 @@ struct BarraDeVidro: View {
                 DragGesture(minimumDistance: 8, coordinateSpace: .local)
                     .onChanged { valor in
                         arrastando = true
-                        // A lente fica CENTRADA no dedo (item 16):
-                        // posição absoluta do toque dentro da barra.
-                        progresso = min(1, max(0, (valor.location.x - 4 - larguraOpcao / 2) / larguraOpcao))
+                        // A lente fica CENTRADA no dedo: posição
+                        // absoluta do toque dentro da barra.
+                        progresso = min(3, max(0, (valor.location.x - 4 - larguraOpcao / 2) / larguraOpcao))
                     }
                     .onEnded { _ in
                         arrastando = false
-                        let destino: CGFloat = progresso >= 0.5 ? 1 : 0
+                        let destino = progresso.rounded()
                         withAnimation(.spring(response: 0.38, dampingFraction: 0.78)) {
                             progresso = destino
                         }
-                        if destino == 1 { metronomo() } else { afinador() }
+                        irPara(Int(destino))
                     }
             )
         }
         .padding(.horizontal, 16)
         .onAppear { progresso = alvo }
-        .onChange(of: modo) { _, _ in
+        .onChange(of: bridge.modoAtual) { _, _ in
             if !arrastando {
                 withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
                     progresso = alvo
@@ -964,28 +910,26 @@ struct BarraDeVidro: View {
         }
     }
 
-    private func botao(titulo: String, simbolo: String, indice: CGFloat, acao: @escaping () -> Void) -> some View {
-        // O conteúdo da opção sob a lente amplia um tiquinho (a
-        // "lupa" do Apple Music).
+    private func botao(imagem: String, rotulo: String, indice: CGFloat) -> some View {
+        // Só o símbolo (item 30); o conteúdo sob a lente amplia um
+        // tiquinho (a "lupa"). O nome fica na acessibilidade.
         let proximidade = 1 - min(1, abs(progresso - indice))
         return Button(action: {
             withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
                 progresso = indice
             }
-            acao()
+            irPara(Int(indice))
         }) {
-            HStack(spacing: 8) {
-                Image(systemName: simbolo)
-                    .foregroundStyle(Color(red: 0.09, green: 0.47, blue: 0.95))
-                Text(titulo)
-                    .foregroundStyle(corDoTexto)
-            }
-            .font(.system(size: 17, weight: .semibold))
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .scaleEffect(1 + 0.07 * proximidade)
+            Image(imagem)
+                .renderingMode(.template)
+                .foregroundStyle(corDoGlifo)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .scaleEffect(1 + 0.07 * proximidade)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(rotulo)
     }
 }
 
